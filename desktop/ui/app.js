@@ -272,7 +272,7 @@ function renderWeCom(w) {
   $('wecom-listen').checked = w.listening;
   $('wecom-listen').disabled = busy && !w.listening;
   $('wecom-listen-note').textContent = w.running
-    ? `收到单聊里的视频号卡片，自动回复${w.reply_mode === 'public' ? '公网直链' : '短链'}。企业微信窗口不要最小化`
+    ? `收到单聊里的视频号卡片，自动回复${w.reply_mode === 'public' ? '公网直链' : '短链'}`
     : '企业微信没有运行，打开后才能回复';
   $('wecom-dry').checked = w.dry_run;
 

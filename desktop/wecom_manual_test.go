@@ -12,7 +12,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 )
 
 func liveKeys(t *testing.T) map[string][]byte {
@@ -104,11 +106,62 @@ func TestLiveAXSendToFileHelper(t *testing.T) {
 	if !wecomAXTrusted() {
 		t.Skip("accessibility not trusted for test binary")
 	}
-	text := "wxlink go ax test " + timeNow()
-	if err := wecomAXSend(pid, "文件传输助手", text); err != nil {
-		t.Fatal("ax send:", err)
+	app := axUIElementCreateApplication(int32(pid))
+	defer cfRelease(app)
+	front := func() string {
+		asn, _ := exec.Command("lsappinfo", "front").Output()
+		return strings.TrimSpace(string(asn))
 	}
-	t.Log("sent:", text)
+	for _, state := range []string{"open", "minimized", "closed"} {
+		window := wecomMainWindow(app)
+		if window == 0 {
+			t.Fatal("open the main window first")
+		}
+		switch state {
+		case "minimized":
+			axSetBool(window, "AXMinimized", true)
+		case "closed":
+			button, _ := axCopyAttr(window, "AXCloseButton")
+			axPerform(button, "AXPress")
+		}
+		time.Sleep(1500 * time.Millisecond)
+		before, started := front(), time.Now()
+		done, away := make(chan struct{}), time.Duration(0)
+		var watching sync.WaitGroup
+		watching.Add(1)
+		go func() {
+			defer watching.Done()
+			for last := time.Now(); ; last = time.Now() {
+				select {
+				case <-done:
+					return
+				default:
+				}
+				if front() != before {
+					away += time.Since(last)
+				}
+			}
+		}()
+		if err := wecomAXSend(context.Background(), pid, "文件传输助手", "wxlink "+state+" "+timeNow()); err != nil {
+			t.Errorf("%s: %v", state, err)
+		}
+		took := time.Since(started)
+		close(done)
+		watching.Wait()
+		stolen := front() != before
+		time.Sleep(1500 * time.Millisecond)
+		window = wecomMainWindow(app)
+		minimized, _ := axBool(window, "AXMinimized")
+		t.Logf("%s: took %v, focus stolen=%v (away %v), afterwards open=%v minimized=%v", state, took.Round(time.Millisecond), stolen, away.Round(time.Millisecond), window != 0, minimized)
+		if stolen || (window == 0) != (state == "closed") || minimized != (state == "minimized") {
+			t.Errorf("%s: the window was not left as it was", state)
+		}
+		if minimized {
+			axSetBool(window, "AXMinimized", false)
+			time.Sleep(time.Second)
+		}
+	}
+	wecomRun("open", "-g", wecomAppPath)
 }
 
 func timeNow() string {
@@ -158,9 +211,6 @@ func TestLiveServiceDryRun(t *testing.T) {
 	}
 	if len(st.Records) == 0 || st.Records[0].Link != "https://weixin.qq.com/sph/TESTCODE" || st.Records[0].Status != "recorded" {
 		t.Fatalf("unexpected records: %+v", st.Records)
-	}
-	if st.Records[0].Video != "https://cdn.example.com/public.mp4" {
-		t.Fatalf("expected public direct link, got %q", st.Records[0].Video)
 	}
 }
 

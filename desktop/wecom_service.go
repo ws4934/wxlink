@@ -801,22 +801,13 @@ func (s *WeComService) answer(ctx context.Context, card wecomCard, chat string, 
 	finish("replied", note)
 }
 
-// wecomSend replies as the logged-in member. It waits briefly while the user is
-// working in WeCom, because switching chats would disturb them.
+// wecomSend replies as the logged-in member.
 func wecomSend(ctx context.Context, chat, text string) error {
-	for wait := 0; wait < 20 && wecomIsFrontmost(); wait++ {
-		if !wecomSleep(ctx, 500*time.Millisecond) {
-			break
-		}
-	}
-	if ctx.Err() != nil {
-		return ctx.Err()
-	}
 	pid, err := wecomFindPID()
 	if err != nil {
 		return err
 	}
-	return wecomAXSend(pid, chat, text)
+	return wecomAXSend(ctx, pid, chat, text)
 }
 
 func (s *WeComService) addRecord(record WeComRecord) {
