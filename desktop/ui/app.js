@@ -133,7 +133,9 @@ async function refresh() {
   if (!$('power').disabled) $('power').checked = running;
   $('power-label').textContent = !running ? '已停止' : ready ? '运行中' : '正在启动…';
   $('power-note').textContent = !running ? state.error || '网络设置已还原' : ready ? '转发视频就会自动回复' : '';
-  $('channels').hidden = !ready || state.channels;
+  $('wechat').hidden = !ready;
+  $('channels-ok').hidden = !state.channels;
+  $('channels-missing').hidden = state.channels;
   $('autostart').checked = state.autostart;
   $('add').disabled = $('reply').disabled = !ready;
   if (!reply) return;

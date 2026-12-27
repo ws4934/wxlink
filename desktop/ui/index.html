@@ -12,15 +12,19 @@
         <input id="power" type="checkbox" role="switch" aria-labelledby="power-label" />
       </label>
 
-      <section id="channels" class="notice" hidden>
-        <p>电脑微信里没有打开视频号，暂时换不了链接。打开后停在那个页面就行。</p>
-        <button id="open-wechat" class="button" type="button">打开微信</button>
+      <section>
+        <h2>文件传输助手</h2>
+        <ul id="accounts"></ul>
+        <button id="add" class="button wide" type="button">添加账号</button>
       </section>
 
-      <section>
-        <h2>微信账号</h2>
-        <ul id="accounts"></ul>
-        <button id="add" class="button wide" type="button">添加微信账号</button>
+      <section id="wechat" hidden>
+        <h2>电脑微信</h2>
+        <p id="channels-ok" class="connected">视频号已连接</p>
+        <div id="channels-missing" class="notice">
+          <p>没有打开视频号，暂时换不了链接。打开后停在那个页面就行。</p>
+          <button id="open-wechat" class="button" type="button">打开微信</button>
+        </div>
       </section>
 
       <section class="settings">
@@ -39,7 +43,7 @@
       <ol id="records"></ol>
       <div id="empty">
         <p class="desc">还没有转发记录</p>
-        <p class="meta">先添加微信账号。然后在手机上，用那个微信把视频号视频转发给「文件传输助手」，它会直接在聊天里回复链接。</p>
+        <p class="meta">先在左边添加账号，用手机微信扫码。然后用那个微信把视频号视频转发给「文件传输助手」，它会直接在聊天里回复链接。</p>
       </div>
     </main>
 
