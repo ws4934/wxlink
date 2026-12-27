@@ -65,6 +65,15 @@ async function findExportId({ username, desc, nonceId }) {
   throw new Error('在公众号后台没找到这条视频，可能已删除或不公开');
 }
 
+// 能直接播放的 MP4 第 5~8 字节是 ftyp；加密的视频开头是乱码。返回文件大小。
+export async function probeVideo(url) {
+  if (!url) throw new Error('卡片里没有视频地址');
+  const response = await request(url, { headers: { Range: 'bytes=0-11' }, credentials: 'omit' });
+  const head = new TextDecoder('latin1').decode(await response.arrayBuffer());
+  if (head.slice(4, 8) !== 'ftyp') throw new Error('卡片里的视频地址是加密的，不能直接播放');
+  return Number(response.headers.get('Content-Range').split('/')[1]);
+}
+
 export async function createShortLink(card) {
   // 公众号的 export ID 直接生成的短链打不开，要先换成视频号助手返回的那个。
   const { feedList } = await assistant(`${ASSISTANT_CONTENT}/post/batch_get_feed_by_exportId`, {

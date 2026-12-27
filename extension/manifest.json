@@ -1,15 +1,16 @@
 {
   "manifest_version": 3,
   "name": "视频号卡片转短链",
-  "version": "1.0.0",
-  "description": "把转发到文件传输助手的视频号卡片自动转成 weixin.qq.com/sph 短链。",
+  "version": "1.1.0",
+  "description": "把转发到文件传输助手的视频号卡片转成视频直链和 weixin.qq.com/sph 短链。",
   "minimum_chrome_version": "123",
   "permissions": ["storage", "scripting", "sidePanel", "declarativeNetRequestWithHostAccess"],
   "host_permissions": [
     "https://filehelper.weixin.qq.com/*",
     "https://szfilehelper.weixin.qq.com/*",
     "https://channels.weixin.qq.com/*",
-    "https://mp.weixin.qq.com/*"
+    "https://mp.weixin.qq.com/*",
+    "https://finder.video.qq.com/*"
   ],
   "background": { "service_worker": "background.js", "type": "module" },
   "action": { "default_title": "视频号卡片转短链" },

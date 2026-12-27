@@ -1,5 +1,5 @@
 import { afterEach, expect, test, vi } from 'vitest';
-import { createShortLink, mpLogin } from '../extension/api.js';
+import { createShortLink, mpLogin, probeVideo } from '../extension/api.js';
 
 const CARD = { username: 'v2_a@finder', desc: '标题#话题', nonceId: '658', feedType: '4' };
 const LINK = 'https://weixin.qq.com/sph/Abc';
@@ -71,4 +71,13 @@ test.each([
 test('mpLogin 返回 token', async () => {
   mockFetch();
   expect(await mpLogin()).toEqual({ state: 'ok', token: '42' });
+});
+
+test('probeVideo 只接受未加密的 MP4，并返回大小', async () => {
+  const respond = (head) => vi.stubGlobal('fetch', async () => new Response(head, { status: 206, headers: { 'Content-Range': 'bytes 0-11/2048' } }));
+  respond('\0\0\0\x20ftypisom');
+  expect(await probeVideo('https://finder.video.qq.com/v')).toBe(2048);
+  respond('encrypted!!!');
+  await expect(probeVideo('https://finder.video.qq.com/v')).rejects.toThrow('加密');
+  await expect(probeVideo('')).rejects.toThrow('没有视频地址');
 });

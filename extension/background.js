@@ -1,4 +1,4 @@
-import { createShortLink } from './api.js';
+import { createShortLink, probeVideo } from './api.js';
 import { originRules } from './origin.js';
 
 const FILEHELPER = ['https://filehelper.weixin.qq.com/*', 'https://szfilehelper.weixin.qq.com/*'];
@@ -20,15 +20,15 @@ async function convert(card) {
   const cards = await load();
   const known = cards.find((c) => c.objectId === card.objectId);
   const others = cards.filter((c) => c !== known);
-  if (known?.url) return save([known, ...others]);
-
-  await save([{ ...card, error: '' }, ...others].slice(0, MAX_CARDS));
+  const { url } = known ?? {}; // 短链长期有效，生成过就沿用；直链带时效，每次都用新卡片里的
+  await save([{ ...card, url, error: '', videoSize: 0, videoError: '' }, ...others].slice(0, MAX_CARDS));
   await originRules;
-  const result = await createShortLink(card).then(
-    (url) => ({ url }),
-    (error) => ({ error: error.message }),
-  );
-  await save((await load()).map((c) => (c.objectId === card.objectId ? { ...c, ...result } : c)));
+
+  const [video, link] = await Promise.all([
+    probeVideo(card.videoUrl).then((videoSize) => ({ videoSize }), (error) => ({ videoError: error.message })),
+    url ? {} : createShortLink(card).then((url) => ({ url }), (error) => ({ error: error.message })),
+  ]);
+  await save((await load()).map((c) => (c.objectId === card.objectId ? { ...c, ...video, ...link } : c)));
 }
 
 // 串行处理：避免存储读写互相覆盖，也避免短时间内请求过多。

@@ -36,6 +36,8 @@
       nickname: text('nickname'),
       desc: text('desc'),
       feedType: text('feedType'),
+      // 同一文件的 https 域名，视频号前端也是这样替换的
+      videoUrl: text('mediaList > media > url').replace('http://wxapp.tc.qq.com', 'https://finder.video.qq.com'),
     };
     return card.objectId && card.nonceId && card.username ? card : null;
   };

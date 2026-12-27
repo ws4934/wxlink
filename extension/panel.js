@@ -43,6 +43,18 @@ const checkLogins = () =>
     label.classList.add(state === 'ok' ? 'ok' : 'bad');
   });
 
+function renderResult(row, card, { label, value, error }) {
+  const button = row.querySelector('button');
+  row.classList.add(value ? 'ok' : error ? 'bad' : 'pending');
+  row.querySelector('.text').textContent = label || error || '处理中…';
+  button.textContent = value ? '复制' : '重试';
+  button.onclick = async () => {
+    if (!value) return chrome.runtime.sendMessage({ type: 'cards', cards: [card] });
+    await navigator.clipboard.writeText(value);
+    button.textContent = '已复制';
+  };
+}
+
 function renderCards(cards) {
   $('empty').hidden = cards.length > 0;
   $('clear').hidden = !cards.length;
@@ -51,16 +63,12 @@ function renderCards(cards) {
       const item = clone('card-item');
       item.querySelector('.desc').textContent = card.desc || '（无描述）';
       item.querySelector('.author').textContent = card.nickname;
-      const result = item.querySelector('.result');
-      const button = result.querySelector('button');
-      result.classList.add(card.url ? 'ok' : card.error ? 'bad' : 'pending');
-      result.querySelector('.text').textContent = card.url || card.error || '正在生成…';
-      button.textContent = card.url ? '复制' : '重试';
-      button.onclick = async () => {
-        if (!card.url) return chrome.runtime.sendMessage({ type: 'cards', cards: [card] });
-        await navigator.clipboard.writeText(card.url);
-        button.textContent = '已复制';
-      };
+      renderResult(item.querySelector('.video'), card, {
+        label: card.videoSize && `视频直链可用（${(card.videoSize / 1048576).toFixed(1)} MB）`,
+        value: card.videoSize && card.videoUrl,
+        error: card.videoError,
+      });
+      renderResult(item.querySelector('.sph'), card, { label: card.url, value: card.url, error: card.error });
       return item;
     }),
   );

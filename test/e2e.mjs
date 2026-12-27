@@ -15,7 +15,7 @@ execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days
 const escape = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 const card = (n, nickname, desc) => ({
   MsgType: 49, AppMsgType: 51, ToUserName: 'filehelper',
-  Content: escape(`<?xml version="1.0"?><msg><appmsg><finderFeed><objectId>${n}</objectId><objectNonceId>${n}99_0_25_0_0</objectNonceId><feedType>4</feedType><nickname>${nickname}</nickname><username>v2_a@finder</username><desc>${desc}</desc></finderFeed></appmsg></msg>`),
+  Content: escape(`<?xml version="1.0"?><msg><appmsg><finderFeed><objectId>${n}</objectId><objectNonceId>${n}99_0_25_0_0</objectNonceId><feedType>4</feedType><nickname>${nickname}</nickname><username>v2_a@finder</username><desc>${desc}</desc><mediaList><media><url>http://wxapp.tc.qq.com/251/20302/stodownload?encfilekey=${n}&amp;token=t</url></media></mediaList></finderFeed></appmsg></msg>`),
 });
 const sync = {
   first: [{ MsgType: 51, ToUserName: 'filehelper', Content: '' }, card(1, '问题君', '为啥你跟谁都合不来？#人际关系')],
@@ -37,6 +37,10 @@ const server = https.createServer({ key: fs.readFileSync(`${tmp}/key.pem`), cert
     return html(`<div class="page page__login page-logined"></div><script>
       window.sync = (batch) => { const x = new XMLHttpRequest(); x.open('POST', '/cgi-bin/mmwebwx-bin/webwxsync?batch=' + batch); x.send('{}'); };
     </script>`);
+  }
+  if (url.hostname === 'finder.video.qq.com') {
+    const plain = url.searchParams.get('encfilekey') === '1' && url.searchParams.get('token') === 't';
+    return res.writeHead(206, { 'Content-Range': 'bytes 0-11/1572864' }).end(plain ? '\0\0\0\x20ftypisom' : 'encrypted!!!');
   }
   const site = `https://${url.hostname}`;
   if (!cookie.includes('session=ok') || !referer?.startsWith(`${site}/`) || (req.method === 'POST' && origin !== site)) {
@@ -61,7 +65,7 @@ const target = `127.0.0.1:${server.address().port}`;
 
 const browser = await puppeteer.launch({
   channel: 'chrome', pipe: true, enableExtensions: true, userDataDir: `${tmp}/profile`,
-  args: ['--ignore-certificate-errors', `--host-resolver-rules=${['filehelper', 'channels', 'mp'].map((h) => `MAP ${h}.weixin.qq.com ${target}`).join(',')}`],
+  args: ['--ignore-certificate-errors', `--host-resolver-rules=${['filehelper.weixin.qq.com', 'channels.weixin.qq.com', 'mp.weixin.qq.com', 'finder.video.qq.com'].map((h) => `MAP ${h} ${target}`).join(',')}`],
 });
 try {
   const page = await browser.newPage();
@@ -79,14 +83,16 @@ try {
   assert.equal(await panel.$eval('#empty', (e) => e.hidden), false);
 
   await page.evaluate(() => sync('first'));
-  await panel.waitForSelector('.result.ok', { timeout: 10000 });
-  assert.equal(await panel.$eval('.result.ok .text', (e) => e.textContent), 'https://weixin.qq.com/sph/S1');
+  await panel.waitForSelector('.sph.ok', { timeout: 10000 });
+  assert.equal(await panel.$eval('.video.ok .text', (e) => e.textContent), '视频直链可用（1.5 MB）');
+  assert.equal(await panel.$eval('.sph.ok .text', (e) => e.textContent), 'https://weixin.qq.com/sph/S1');
 
   // 刷新后走 manifest 注入；同一张卡片重复出现时沿用旧短链
   await page.reload();
   await page.evaluate(() => { sync('first'); sync('second'); });
-  await panel.waitForSelector('.result.bad', { timeout: 10000 });
-  assert.match(await panel.$eval('.result.bad .text', (e) => e.textContent), /此内容暂时无法播放/);
+  await panel.waitForSelector('.sph.bad', { timeout: 10000 });
+  assert.match(await panel.$eval('.video.bad .text', (e) => e.textContent), /加密/);
+  assert.match(await panel.$eval('.sph.bad .text', (e) => e.textContent), /此内容暂时无法播放/);
   assert.equal(await panel.$$eval('#cards li', (l) => l.length), 2);
   assert.deepEqual(rejected, []);
 
