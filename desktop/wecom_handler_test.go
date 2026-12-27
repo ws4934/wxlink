@@ -9,7 +9,7 @@ import (
 )
 
 func TestWeComRoutes(t *testing.T) {
-	svc := &WeComService{dir: t.TempDir(), toolURL: "http://127.0.0.1:1", http: &http.Client{}, state: wecomStateFile{Replied: map[string]bool{}}}
+	svc := &WeComService{dir: t.TempDir(), toolURL: "http://127.0.0.1:1", http: &http.Client{}}
 	tool := &Tool{dir: t.TempDir()}
 	h := newHandler(tool, "http://127.0.0.1:1", System{
 		Copy: func(string) bool { return true }, OpenWeChat: func() error { return nil }, OpenFolder: func() error { return nil },

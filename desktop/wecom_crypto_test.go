@@ -49,9 +49,6 @@ func TestWecomPage1RoundTrip(t *testing.T) {
 	if !wecomHasPlainHeaderFragment(enc) {
 		t.Fatal("plain header fragment not detected")
 	}
-	if !wecomQuickVerify(rawKey, enc) {
-		t.Fatal("quick verify failed")
-	}
 	if !wecomVerifyKey(rawKey, enc) {
 		t.Fatal("verify key failed")
 	}
@@ -124,6 +121,12 @@ func TestWecomMergeWAL(t *testing.T) {
 	want := append(append([]byte(nil), p1...), p2...)
 	if !bytes.Equal(got, want) {
 		t.Fatalf("merged pages mismatch (len %d vs %d)", len(got), len(want))
+	}
+	// a frame that is only half written ends the log
+	torn := append([]byte(nil), wal...)
+	torn[len(torn)-1] ^= 0xff
+	if got, err := wecomMergeWAL(main, torn); err != nil || !bytes.Equal(got, want) {
+		t.Fatal("torn last frame:", err)
 	}
 	// no WAL -> main unchanged
 	if got, _ := wecomMergeWAL(main, nil); !bytes.Equal(got, main) {

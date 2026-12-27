@@ -166,17 +166,13 @@ func wecomSaveKeys(path string, keys map[string][]byte) error {
 	return os.Rename(tmp, path)
 }
 
-// wecomValidMessagesKey returns the cached key that decrypts the current Info.db.
-func wecomValidMessagesKey(profile string, keys map[string][]byte) ([]byte, bool) {
-	key := keys["messages"]
+// wecomValidMessagesKey reports whether key decrypts the current Info.db.
+func wecomValidMessagesKey(profile string, key []byte) bool {
 	if len(key) != 16 {
-		return nil, false
+		return false
 	}
 	page1, err := wecomReadPage1(filepath.Join(profile, "Messages1", "Info.db"))
-	if err != nil {
-		return nil, false
-	}
-	return key, wecomVerifyKey(key, page1)
+	return err == nil && wecomVerifyKey(key, page1)
 }
 
 func wecomReadPage1(path string) ([]byte, error) {
@@ -188,7 +184,7 @@ func wecomReadPage1(path string) ([]byte, error) {
 	buf := make([]byte, wecomPageSize)
 	n, err := f.Read(buf)
 	if err != nil || n < wecomPageSize {
-		return nil, errors.New("database page 1 is incomplete")
+		return nil, errors.New("企业微信数据库还不完整，请稍后重试")
 	}
 	return buf, nil
 }
@@ -207,31 +203,6 @@ func wecomFindPID() (int, error) {
 	return 0, errors.New("企业微信没有运行")
 }
 
-func wecomProcessRunning(pid int) bool {
-	if pid <= 0 {
-		return false
-	}
-	return exec.Command("ps", "-p", strconv.Itoa(pid)).Run() == nil
-}
-
-// wecomPassesCandidate is the cheap entropy prefilter from validate.c: the raw
-// key is high-entropy binary, so text/pointers are rejected before MD5+AES.
-func wecomPassesCandidate(w []byte) bool {
-	var seen [4]uint64
-	distinct, nonASCII := 0, 0
-	for _, b := range w {
-		idx, bit := b>>6, uint64(1)<<(b&63)
-		if seen[idx]&bit == 0 {
-			seen[idx] |= bit
-			distinct++
-		}
-		if b < 0x20 || b > 0x7e {
-			nonASCII++
-		}
-	}
-	return distinct >= 11 && nonASCII >= 3
-}
-
 type wecomScanState struct {
 	targets []*wecomKeyTarget
 }
@@ -245,13 +216,6 @@ func (s *wecomScanState) done() bool {
 		}
 	}
 	return true
-}
-
-func (s *wecomScanState) tryCandidate(w []byte) {
-	if !wecomPassesCandidate(w) {
-		return
-	}
-	s.tryKeyWindow(w)
 }
 
 // tryKeyWindow checks one 16-byte window that already passed the entropy

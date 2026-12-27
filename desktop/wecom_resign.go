@@ -14,12 +14,14 @@ package main
 // the GPU helper and prevents WeCom from starting.
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -68,7 +70,58 @@ func wecomAppInfoOf(app string) wecomSignInfo {
 	}
 }
 
-func wecomAppInfo() wecomSignInfo { return wecomAppInfoOf(wecomAppPath) }
+var wecomSignCache struct {
+	sync.Mutex
+	stamp fileStamp
+	info  wecomSignInfo
+}
+
+// wecomAppInfo is wecomAppInfoOf the installed app. The interface asks all the
+// time, so codesign only runs again when the program file has changed.
+func wecomAppInfo() wecomSignInfo {
+	stamp, ok := wecomFileStamp(filepath.Join(wecomAppPath, "Contents", "MacOS", "企业微信"))
+	if !ok {
+		return wecomAppInfoOf(wecomAppPath)
+	}
+	wecomSignCache.Lock()
+	defer wecomSignCache.Unlock()
+	if wecomSignCache.info.State == "" || wecomSignCache.stamp != stamp {
+		wecomSignCache.stamp, wecomSignCache.info = stamp, wecomAppInfoOf(wecomAppPath)
+	}
+	return wecomSignCache.info
+}
+
+// wecomSameVersion compares the Info.plist of two app bundles.
+func wecomSameVersion(a, b string) bool {
+	left, err1 := os.ReadFile(filepath.Join(a, "Contents", "Info.plist"))
+	right, err2 := os.ReadFile(filepath.Join(b, "Contents", "Info.plist"))
+	return err1 == nil && err2 == nil && bytes.Equal(left, right)
+}
+
+// wecomCopyApp replaces dst with a verified copy of src. dst is left as it was
+// when anything goes wrong.
+func wecomCopyApp(src, dst string) error {
+	fresh := filepath.Join(filepath.Dir(dst), ".wxlink-new-"+filepath.Base(dst))
+	old := filepath.Join(filepath.Dir(dst), ".wxlink-old-"+filepath.Base(dst))
+	os.RemoveAll(fresh)
+	defer os.RemoveAll(fresh)
+	if out, err := wecomRun("ditto", src, fresh); err != nil {
+		return fmt.Errorf("复制失败：%s", out)
+	}
+	if out, err := wecomRun("codesign", "--verify", "--deep", "--strict", fresh); err != nil {
+		return fmt.Errorf("校验失败：%s", out)
+	}
+	os.RemoveAll(old)
+	if err := os.Rename(dst, old); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	if err := os.Rename(fresh, dst); err != nil {
+		os.Rename(old, dst)
+		return err
+	}
+	os.RemoveAll(old)
+	return nil
+}
 
 func wecomRun(name string, args ...string) (string, error) {
 	cmd := exec.Command(name, args...)
@@ -145,28 +198,26 @@ func wecomResign(dir string, progress func(string)) error {
 		return errors.New("没有安装企业微信（/Applications/企业微信.app）")
 	}
 	backup := wecomBackupPath(dir)
-	if !wecomBackupExists(dir) {
-		// Never back up an already-modified app as the "original".
-		if cur := wecomAppInfo(); cur.State != "official" {
-			return errors.New("没有找到企业微信原版备份，而当前企业微信不是官方签名状态；请先重新安装企业微信，或把原版备份放到 " + backup)
-		}
-		if progress != nil {
+	// Never back up an already-modified app as the "original". After WeCom has
+	// updated itself the old backup would downgrade it, so take a new one.
+	if wecomAppInfoOf(wecomAppPath).State == "official" {
+		if !wecomSameVersion(wecomAppPath, backup) {
 			progress("正在备份原版企业微信…")
+			if err := os.MkdirAll(filepath.Dir(backup), 0o700); err != nil {
+				return err
+			}
+			if err := wecomCopyApp(wecomAppPath, backup); err != nil {
+				return fmt.Errorf("备份企业微信失败：%w", err)
+			}
 		}
-		if err := os.MkdirAll(filepath.Dir(backup), 0o700); err != nil {
-			return err
-		}
-		if out, err := wecomRun("ditto", wecomAppPath, backup); err != nil {
-			return fmt.Errorf("备份企业微信失败：%s", out)
-		}
+	} else if !wecomBackupExists(dir) {
+		return errors.New("没有找到企业微信原版备份，而当前企业微信不是官方签名状态；请先重新安装企业微信，或把原版备份放到 " + backup)
 	}
 	entXML, err := wecomEntitlementsXML(backup)
 	if err != nil {
 		return err
 	}
-	if progress != nil {
-		progress("正在退出企业微信…")
-	}
+	progress("正在退出企业微信…")
 	wecomQuitApp()
 	entFile := filepath.Join(dir, "wecom_entitlements.plist")
 	if err := os.WriteFile(entFile, []byte(entXML), 0o600); err != nil {
@@ -174,28 +225,22 @@ func wecomResign(dir string, progress func(string)) error {
 	}
 	defer os.Remove(entFile)
 
-	if progress != nil {
-		progress("正在重签企业微信（第 1 步：全部组件 ad-hoc）…")
-	}
+	progress("正在重签企业微信（第 1 步：全部组件 ad-hoc）…")
 	if out, err := wecomRun("codesign", "--force", "--deep", "--sign", "-", "--preserve-metadata=entitlements", wecomAppPath); err != nil {
 		return fmt.Errorf("重签第 1 步失败：%s", out)
 	}
-	if progress != nil {
-		progress("正在重签企业微信（第 2 步：主程序加内存读取授权）…")
-	}
+	progress("正在重签企业微信（第 2 步：主程序加内存读取授权）…")
 	if out, err := wecomRun("codesign", "--force", "--sign", "-", "--entitlements", entFile, wecomAppPath); err != nil {
 		return fmt.Errorf("重签第 2 步失败：%s", out)
 	}
 	if out, err := wecomRun("codesign", "--verify", "--deep", "--strict", wecomAppPath); err != nil {
 		return fmt.Errorf("重签后校验失败：%s", out)
 	}
-	info := wecomAppInfo()
+	info := wecomAppInfoOf(wecomAppPath)
 	if info.State != "ready" {
 		return fmt.Errorf("重签后状态异常：%s", info.Note)
 	}
-	if progress != nil {
-		progress("正在启动企业微信…")
-	}
+	progress("正在启动企业微信…")
 	return wecomOpenApp()
 }
 
@@ -204,24 +249,12 @@ func wecomRestore(dir string, progress func(string)) error {
 	if !wecomBackupExists(dir) {
 		return errors.New("没有找到企业微信原版备份（还没有处理过）")
 	}
-	if progress != nil {
-		progress("正在退出企业微信…")
-	}
+	progress("正在退出企业微信…")
 	wecomQuitApp()
-	if progress != nil {
-		progress("正在还原官方签名版本…")
+	progress("正在还原官方签名版本…")
+	if err := wecomCopyApp(wecomBackupPath(dir), wecomAppPath); err != nil {
+		return fmt.Errorf("还原企业微信失败：%w", err)
 	}
-	if err := os.RemoveAll(wecomAppPath); err != nil {
-		return err
-	}
-	if out, err := wecomRun("ditto", wecomBackupPath(dir), wecomAppPath); err != nil {
-		return fmt.Errorf("还原企业微信失败：%s", out)
-	}
-	if out, err := wecomRun("codesign", "--verify", "--deep", "--strict", wecomAppPath); err != nil {
-		return fmt.Errorf("还原后校验失败：%s", out)
-	}
-	if progress != nil {
-		progress("已还原，正在启动企业微信…")
-	}
+	progress("已还原，正在启动企业微信…")
 	return wecomOpenApp()
 }

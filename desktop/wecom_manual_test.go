@@ -124,6 +124,10 @@ func TestLiveServiceDryRun(t *testing.T) {
 	if os.Getenv("WECOM_LIVE_TEST") == "" {
 		t.Skip("set WECOM_LIVE_TEST=1")
 	}
+	profile, err := wecomProfileDir()
+	if err != nil {
+		t.Skip(err)
+	}
 	dir := t.TempDir()
 	keys := liveKeys(t)
 	if err := wecomSaveKeys(wecomKeysPath(dir), keys); err != nil {
@@ -143,12 +147,12 @@ func TestLiveServiceDryRun(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	svc := &WeComService{dir: dir, toolURL: server.URL, keys: wecomLoadKeys(wecomKeysPath(dir)), http: server.Client(), state: wecomStateFile{DryRun: true, LastLID: 7724078737225514090, Replied: map[string]bool{}}}
-	if err := svc.tick(context.Background(), false); err != nil {
+	svc := &WeComService{dir: dir, toolURL: server.URL, keys: wecomLoadKeys(wecomKeysPath(dir)), http: server.Client(), state: wecomStateFile{DryRun: true}, baseline: profile, lastLID: 7724078737225514090}
+	if err := svc.tick(context.Background()); err != nil {
 		t.Fatal("tick:", err)
 	}
 	st := svc.Status()
-	t.Logf("records=%d lastLID=%d", len(st.Records), st.LastLID)
+	t.Logf("records=%d lastLID=%d", len(st.Records), svc.lastLID)
 	for _, r := range st.Records {
 		t.Logf("record chat=%s title=%s link=%s video=%s status=%s err=%s", r.Chat, r.Title, r.Link, r.Video, r.Status, r.Error)
 	}
@@ -191,7 +195,7 @@ func TestLiveServiceStatus(t *testing.T) {
 	home, _ := os.UserHomeDir()
 	svc := NewWeComService(filepath.Join(home, "Library", "Application Support", "wxlink"), "http://127.0.0.1:2022")
 	st := svc.Status()
-	t.Logf("installed=%v running=%v sign=%s key=%s listening=%v ax=%v lastLID=%d", st.Installed, st.Running, st.Sign, st.Key, st.Listening, st.AXTrusted, st.LastLID)
+	t.Logf("installed=%v running=%v sign=%s key=%s listening=%v ax=%v", st.Installed, st.Running, st.Sign, st.Key, st.Listening, st.AXTrusted)
 	if st.Key != "ready" || st.Sign != "ready" || !st.Installed {
 		t.Fatalf("unexpected status: %+v", st)
 	}

@@ -116,31 +116,6 @@ func wecomVerifyKey(rawKey, page1 []byte) bool {
 	return false
 }
 
-// wecomQuickVerify mirrors validate.c: one MD5 + one AES block for page 1.
-func wecomQuickVerify(rawKey, page1 []byte) bool {
-	if len(rawKey) != 16 || len(page1) < 32 || !wecomHasPlainHeaderFragment(page1) {
-		return false
-	}
-	frag := page1[16:24]
-	var cb [16]byte
-	copy(cb[:8], page1[8:16])
-	copy(cb[8:], page1[24:32])
-	pk := wecomPageKey(rawKey, 1)
-	block, err := aes.NewCipher(pk[:])
-	if err != nil {
-		return false
-	}
-	var pt [16]byte
-	block.Decrypt(pt[:], cb[:])
-	iv := wecomIV(1)
-	for i := 0; i < 8; i++ {
-		if pt[i]^iv[i] != frag[i] {
-			return false
-		}
-	}
-	return true
-}
-
 // wecomWALChecksum implements the SQLite WAL checksum over 8-byte word pairs.
 func wecomWALChecksum(data []byte, bigEndian bool, s1, s2 uint32) (uint32, uint32, error) {
 	if len(data)%8 != 0 {
@@ -198,9 +173,6 @@ func wecomMergeWAL(main, wal []byte) ([]byte, error) {
 		}
 		pageNo := binary.BigEndian.Uint32(header[0:4])
 		commitSize := binary.BigEndian.Uint32(header[4:8])
-		if pageNo < 1 || pageNo > 0xfffffffe {
-			return nil, errors.New("invalid WAL page number")
-		}
 		page := wal[offset+24 : offset+frameSize]
 		buf := make([]byte, 8+len(page))
 		copy(buf, header[:8])
@@ -210,7 +182,10 @@ func wecomMergeWAL(main, wal []byte) ([]byte, error) {
 			return nil, err
 		}
 		if s1 != binary.BigEndian.Uint32(header[16:20]) || s2 != binary.BigEndian.Uint32(header[20:24]) {
-			return nil, errors.New("invalid WAL frame checksum")
+			break // like SQLite: a frame still being written ends the log
+		}
+		if pageNo < 1 || pageNo > 0xfffffffe {
+			return nil, errors.New("invalid WAL page number")
 		}
 		pending[pageNo] = page
 		if commitSize != 0 {
@@ -294,7 +269,7 @@ func wecomReadSnapshot(dbPath string, attempts int) ([]byte, error) {
 		}
 		return wecomMergeWAL(main, wal)
 	}
-	return nil, errors.New("main database/WAL changed during snapshot; retry while WeCom is idle")
+	return nil, errWeComBusy
 }
 
 // wecomDecryptDatabase returns the plaintext SQLite database bytes for a
