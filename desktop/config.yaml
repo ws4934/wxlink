@@ -69,7 +69,7 @@ update:
       github_token: ""
       manifest_url: ""
       self_url: ""
-      enabled: true
+      enabled: false # the official build would replace ours, which has /api/reply
       need_check_checksum: false
   proxy: ""
   mirror: ""

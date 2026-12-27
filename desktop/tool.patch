@@ -40,10 +40,10 @@ index 591386a..e7b2637 100644
  }
 diff --git a/internal/api/filehelper_reply.go b/internal/api/filehelper_reply.go
 new file mode 100644
-index 0000000..ef88b4a
+index 0000000..c8b0ed3
 --- /dev/null
 +++ b/internal/api/filehelper_reply.go
-@@ -0,0 +1,490 @@
+@@ -0,0 +1,492 @@
 +package api
 +
 +import (
@@ -295,6 +295,8 @@ index 0000000..ef88b4a
 +	if err == nil && kind == "public" {
 +		if public, err := s.public(link); err == nil {
 +			text = public
++		} else {
++			failure = "没拿到公网直链，已改发短链"
 +		}
 +	}
 +	if err != nil {
@@ -536,10 +538,10 @@ index 0000000..ef88b4a
 +}
 diff --git a/internal/api/filehelper_reply_test.go b/internal/api/filehelper_reply_test.go
 new file mode 100644
-index 0000000..41ef3c1
+index 0000000..ee35fd6
 --- /dev/null
 +++ b/internal/api/filehelper_reply_test.go
-@@ -0,0 +1,144 @@
+@@ -0,0 +1,160 @@
 +package api
 +
 +import (
@@ -591,6 +593,22 @@ index 0000000..41ef3c1
 +	records := new_reply_service(s.dir, s.logger).state.Records // survives a restart
 +	if len(records) != 3 || records[0].Error != "没连上" || records[2].Desc != "标题" || records[1].Link != "https://weixin.qq.com/sph/S3" {
 +		t.Fatalf("unexpected records: %+v", records)
++	}
++}
++
++func TestShortLinkReplacesMissingPublicLink(t *testing.T) {
++	s, a := new_test_reply(t)
++	s.update(func(state *reply_state) { state.Reply = "public" })
++	s.public = func(string) (string, error) { return "", errors.New("解析失败") }
++	var sent []string
++	s.handle(a, []map[string]interface{}{card("a", "filehelper", "1")}, func(text string) error { sent = append(sent, text); return nil })
++	s.handle(a, []map[string]interface{}{card("b", "filehelper", "2")}, func(string) error { return errors.New("断网") })
++	if len(sent) != 1 || sent[0] != "https://weixin.qq.com/sph/S1" {
++		t.Fatalf("got %v", sent)
++	}
++	r := s.state.Records
++	if r[1].Link != sent[0] || r[1].Error != "没拿到公网直链，已改发短链" || r[0].Error != "没能回复到聊天：断网" {
++		t.Fatalf("unexpected records: %+v", r)
 +	}
 +}
 +

@@ -1,18 +1,9 @@
 #!/bin/bash
-# 打包 build/视频号转链接.app。转换工具（build/wx_video_download）不存在时先从源码编译。
+# 打包 build/视频号转链接.app。加 --update 时先把转换工具换到上游最新版。
 set -euo pipefail
 cd "$(dirname "$0")"
 export GOPROXY="${GOPROXY:-https://goproxy.cn,direct}" MACOSX_DEPLOYMENT_TARGET=12.0
-mkdir -p build
-
-if [ ! -x build/wx_video_download ]; then
-  src="$(mktemp -d)"
-  trap 'rm -rf "$src"' EXIT
-  git clone -q --depth 1 --branch v261123 https://github.com/ltaoo/wx_channels_download "$src"
-  git -C "$src" apply "$PWD/tool.patch"
-  GOFLAGS=-mod=mod CGO_ENABLED=1 bash "$src/build/build-go.sh" -trimpath \
-    -tags "embed_inject,sqlite_only,embed_frontend_inject" -ldflags "-s -w -X main.Mode=release" -o "$PWD/build/wx_video_download"
-fi
+./tool.sh "$@"
 
 app="build/视频号转链接.app/Contents"
 rm -rf "build/视频号转链接.app"

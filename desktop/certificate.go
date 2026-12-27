@@ -61,11 +61,16 @@ func dropOwnCertificate(toolURL string) error {
 	return callTool(toolURL+"/api/proxy/config", map[string]any{"values": sharedCertificate, "restart": true})
 }
 
-var autoInstall = regexp.MustCompile(`(?i)(skipInstallRootCert:\s*)false`)
+var (
+	autoInstall   = regexp.MustCompile(`(?i)(skipInstallRootCert:\s*)false`)
+	updateSection = regexp.MustCompile(`(?m)^update:.*(?:\n(?:[ \t].*)?)*`)
+	enabledSource = regexp.MustCompile(`(enabled:\s*)true`)
+)
 
-// prepareConfig writes the first config and keeps the tool from installing its
-// built-in certificate by itself: everyone has its private key. The app asks
-// the user to install a certificate of their own instead.
+// prepareConfig writes the first config and keeps the tool from doing two
+// things by itself. Installing its built-in certificate: everyone has its
+// private key, so the app asks the user to install one of their own instead.
+// Updating to the official build: that one lacks our patch and cannot reply.
 func prepareConfig(file string, defaults []byte) error {
 	raw, err := os.ReadFile(file)
 	if os.IsNotExist(err) {
@@ -74,5 +79,9 @@ func prepareConfig(file string, defaults []byte) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(file, autoInstall.ReplaceAll(raw, []byte("${1}true")), 0o600)
+	raw = autoInstall.ReplaceAll(raw, []byte("${1}true"))
+	raw = updateSection.ReplaceAllFunc(raw, func(section []byte) []byte {
+		return enabledSource.ReplaceAll(section, []byte("${1}false"))
+	})
+	return os.WriteFile(file, raw, 0o600)
 }

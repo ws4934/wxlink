@@ -147,6 +147,20 @@ func TestConfigNeverInstallsTheSharedCertificate(t *testing.T) {
 	}
 }
 
+func TestConfigNeverUpdatesToTheOfficialTool(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "config.yaml")
+	read := func() string { raw, _ := os.ReadFile(file); return string(raw) }
+	if err := prepareConfig(file, defaultConfig); err != nil || enabledSource.MatchString(updateSection.FindString(read())) {
+		t.Fatal("first config allows updates", err)
+	}
+	// As saved by the tool, with other sections that must stay enabled.
+	os.WriteFile(file, []byte("proxy:\n    enabled: true\nupdate:\n    proxy: \"\"\n    sources:\n        - enabled: true\n          type: github\n\nzip:\n    enabled: true\n"), 0o600)
+	want := "proxy:\n    enabled: true\nupdate:\n    proxy: \"\"\n    sources:\n        - enabled: false\n          type: github\n\nzip:\n    enabled: true\n"
+	if err := prepareConfig(file, defaultConfig); err != nil || read() != want {
+		t.Fatalf("%v: %q", err, read())
+	}
+}
+
 func fakeAPI(reply string) *httptest.Server {
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
