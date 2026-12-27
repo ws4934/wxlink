@@ -29,16 +29,7 @@
     const xml = new DOMParser().parseFromString(restoreEmoji(fixMojibake(unescaped)).trim(), 'text/xml');
     const text = (tag) => xml.querySelector(`appmsg > finderFeed > ${tag}`)?.textContent.trim() ?? '';
 
-    const card = {
-      objectId: text('objectId'),
-      nonceId: text('objectNonceId').split('_')[0],
-      username: text('username'),
-      nickname: text('nickname'),
-      desc: text('desc'),
-      feedType: text('feedType'),
-      // 同一文件的 https 域名，视频号前端也是这样替换的
-      videoUrl: text('mediaList > media > url').replace('http://wxapp.tc.qq.com', 'https://finder.video.qq.com'),
-    };
-    return card.objectId && card.nonceId && card.username ? card : null;
+    const card = { objectId: text('objectId'), nickname: text('nickname'), desc: text('desc') };
+    return card.objectId ? card : null;
   };
 })();

@@ -1,7 +1,8 @@
-// 真实 Chrome + 模拟的微信站点：抓卡片 → 查 export ID → 生成短链 → 校验 → 面板展示。
+// 真实 Chrome + 模拟的传输助手、转换工具（端口 2022）和解析服务。
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import http from 'node:http';
 import https from 'node:https';
 import path from 'node:path';
 import puppeteer from 'puppeteer-core';
@@ -13,94 +14,85 @@ fs.mkdirSync(tmp, { recursive: true });
 execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1', '-subj', '/CN=test', '-keyout', `${tmp}/key.pem`, '-out', `${tmp}/cert.pem`], { stdio: 'ignore' });
 
 const escape = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-const card = (n, nickname, desc) => ({
+const card = (id, nickname, desc) => ({
   MsgType: 49, AppMsgType: 51, ToUserName: 'filehelper',
-  Content: escape(`<?xml version="1.0"?><msg><appmsg><finderFeed><objectId>${n}</objectId><objectNonceId>${n}99_0_25_0_0</objectNonceId><feedType>4</feedType><nickname>${nickname}</nickname><username>v2_a@finder</username><desc>${desc}</desc><mediaList><media><url>http://wxapp.tc.qq.com/251/20302/stodownload?encfilekey=${n}&amp;token=t</url></media></mediaList></finderFeed></appmsg></msg>`),
+  Content: escape(`<?xml version="1.0"?><msg><appmsg><finderFeed><objectId>${id}</objectId><nickname>${nickname}</nickname><desc>${desc}</desc></finderFeed></appmsg></msg>`),
 });
 const sync = {
-  first: [{ MsgType: 51, ToUserName: 'filehelper', Content: '' }, card(1, '问题君', '为啥你跟谁都合不来？#人际关系')],
-  second: [card(2, '另一位作者', '打不开的视频')],
+  first: [{ MsgType: 51, ToUserName: 'filehelper', Content: '' }, card('14922772523523115026', '问题君', '你一定要有“收拾”别人的能力#人际关系')],
+  second: [card('2', '另一位作者', '解析不了的视频')],
 };
 
-const rejected = [];
-const server = https.createServer({ key: fs.readFileSync(`${tmp}/key.pem`), cert: fs.readFileSync(`${tmp}/cert.pem`) }, async (req, res) => {
+const json = (res, data) => res.setHeader('Content-Type', 'application/json').end(JSON.stringify(data));
+const sites = https.createServer({ key: fs.readFileSync(`${tmp}/key.pem`), cert: fs.readFileSync(`${tmp}/cert.pem`) }, async (req, res) => {
   const url = new URL(req.url, `https://${req.headers.host}`);
   let body = '';
   for await (const chunk of req) body += chunk;
-  const { origin, referer, cookie = '' } = req.headers;
-  const json = (data) => res.setHeader('Content-Type', 'text/plain').end(JSON.stringify(data));
-  const html = (text) => res.setHeader('Content-Type', 'text/html; charset=utf-8').end(text);
-
-  if (url.pathname === '/login') return res.setHeader('Set-Cookie', 'session=ok; Secure; HttpOnly; Path=/').end('ok');
-  if (url.hostname === 'filehelper.weixin.qq.com') {
-    if (url.pathname.endsWith('/webwxsync')) return json({ AddMsgList: sync[url.searchParams.get('batch')] });
-    return html(`<div class="page page__login page-logined"></div><script>
-      window.sync = (batch) => { const x = new XMLHttpRequest(); x.open('POST', '/cgi-bin/mmwebwx-bin/webwxsync?batch=' + batch); x.send('{}'); };
-    </script>`);
+  if (url.pathname === '/api/fetch_video_profile') {
+    const code = JSON.parse(body).url.split('/').pop();
+    return json(res, code === 'S2' ? { error: 'missing wx_export_id' } : { data: { feedInfo: { videoUrl: `https://finder.video.qq.com/${code}` } } });
   }
-  if (url.hostname === 'finder.video.qq.com') {
-    const plain = url.searchParams.get('encfilekey') === '1' && url.searchParams.get('token') === 't';
-    return res.writeHead(206, { 'Content-Range': 'bytes 0-11/1572864' }).end(plain ? '\0\0\0\x20ftypisom' : 'encrypted!!!');
-  }
-  const site = `https://${url.hostname}`;
-  if (!cookie.includes('session=ok') || !referer?.startsWith(`${site}/`) || (req.method === 'POST' && origin !== site)) {
-    rejected.push({ url: req.url, origin, referer, cookie });
-    return json({ errCode: 300330, base_resp: { ret: 200003 } });
-  }
-  if (url.hostname === 'mp.weixin.qq.com') {
-    if (url.pathname === '/') return res.writeHead(302, { Location: '/cgi-bin/home?t=home/index&token=42' }).end();
-    if (url.pathname === '/cgi-bin/videosnap') return json({ base_resp: { ret: 0 }, list: ['1', '2'].map((n) => ({ nonce_id: `${n}99`, export_id: `export/${n}` })) });
-    return html('home');
-  }
-  if (req.method !== 'POST') return res.writeHead(404).end(); // 浏览器自动请求的 favicon 等
-  const data = JSON.parse(body);
-  if (url.pathname.endsWith('/auth_data')) return json({ errCode: 0, data: { finderUser: { nickname: '测试号' } } });
-  if (url.pathname === '/micro/content/cgi-bin/mmfinderassistant-bin/post/batch_get_feed_by_exportId') return json({ errCode: 0, data: { feedList: [{ exportId: data.exportIds[0].replace('export/', 'export/S') }] } });
-  if (url.pathname.endsWith('/get_object_short_link')) return json({ errCode: 0, data: { shortUrl: `https://weixin.qq.com/sph/${data.exportId.split('/')[1]}` } });
-  if (url.pathname.endsWith('/get_feed_info')) return json({ errCode: 0, data: data.shortUri === 'S1' ? { authorInfo: { nickname: '问题君' } } : { errMsg: { type: 2, title: '此内容暂时无法播放' } } });
-  res.writeHead(404).end();
+  if (url.pathname.endsWith('/webwxsync')) return json(res, { AddMsgList: sync[url.searchParams.get('batch')] });
+  res.setHeader('Content-Type', 'text/html; charset=utf-8').end(`<div class="page page__login page-logined"></div><script>
+    window.sync = (batch) => { const x = new XMLHttpRequest(); x.open('POST', '/cgi-bin/mmwebwx-bin/webwxsync?batch=' + batch); x.send('{}'); };
+  </script>`);
 });
-await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-const target = `127.0.0.1:${server.address().port}`;
+await new Promise((resolve) => sites.listen(0, '127.0.0.1', resolve));
 
+let shareCalls = 0;
+const tool = http.createServer((req, res) => {
+  const url = new URL(req.url, 'http://127.0.0.1');
+  if (url.pathname === '/api/channels/status') return json(res, { code: 0, data: { available: true } });
+  shareCalls++;
+  json(res, { code: 0, data: { errCode: 0, data: { feedH5Url: `https://weixin.qq.com/sph/S${url.searchParams.get('oid')}` } } });
+});
+const startTool = () => new Promise((resolve, reject) => tool.once('error', reject).listen(2022, '127.0.0.1', resolve));
+
+const target = `127.0.0.1:${sites.address().port}`;
 const browser = await puppeteer.launch({
   channel: 'chrome', pipe: true, enableExtensions: true, userDataDir: `${tmp}/profile`,
-  args: ['--ignore-certificate-errors', `--host-resolver-rules=${['filehelper.weixin.qq.com', 'channels.weixin.qq.com', 'mp.weixin.qq.com', 'finder.video.qq.com'].map((h) => `MAP ${h} ${target}`).join(',')}`],
+  args: ['--ignore-certificate-errors', `--host-resolver-rules=MAP filehelper.weixin.qq.com ${target},MAP sph.allconning.com ${target}`],
 });
 try {
+  // 传输助手先打开，插件后安装；转换工具还没启动
   const page = await browser.newPage();
-  for (const host of ['channels', 'mp']) await page.goto(`https://${host}.weixin.qq.com/login`);
-
-  // 传输助手先打开，插件后安装
   await page.goto('https://filehelper.weixin.qq.com/');
   const id = await browser.installExtension(path.join(root, 'extension'));
   await page.waitForFunction(() => window.__sphHooked);
+  await browser.defaultBrowserContext().overridePermissions(`chrome-extension://${id}`, ['clipboard-read', 'clipboard-write']);
 
   const panel = await browser.newPage();
-  await panel.setViewport({ width: 380, height: 560 });
+  await panel.setViewport({ width: 380, height: 480 });
   await panel.goto(`chrome-extension://${id}/panel.html`);
-  await panel.waitForFunction(() => document.querySelectorAll('#logins .ok').length === 3, { timeout: 10000 });
-  assert.equal(await panel.$eval('#empty', (e) => e.hidden), false);
-
+  const text = (selector) => panel.$eval(selector, (e) => e.textContent);
+  await panel.waitForSelector('#states .bad');
+  assert.equal(await text('#states'), '文件传输助手已登录转换工具未启动');
   await page.evaluate(() => sync('first'));
-  await panel.waitForSelector('.sph.ok', { timeout: 10000 });
-  assert.equal(await panel.$eval('.video.ok .text', (e) => e.textContent), '视频直链可用（1.5 MB）');
-  assert.equal(await panel.$eval('.sph.ok .text', (e) => e.textContent), 'https://weixin.qq.com/sph/S1');
+  await panel.waitForSelector('.result.bad');
+  assert.equal(await text('.result.bad .text'), '转换工具没有启动');
 
-  // 刷新后走 manifest 注入；同一张卡片重复出现时沿用旧短链
+  // 启动工具后点重试
+  await startTool();
+  await panel.click('#refresh');
+  await panel.waitForFunction(() => document.querySelectorAll('#states .ok').length === 2);
+  await panel.click('.retry');
+  await panel.waitForSelector('.result.ok');
+  await panel.bringToFront();
+  await panel.click('.copy-video');
+  await panel.waitForFunction(() => document.querySelector('.copy-video').textContent === '已复制');
+  assert.equal(await panel.evaluate(() => navigator.clipboard.readText()), 'https://finder.video.qq.com/S14922772523523115026');
+
+  // 刷新后走 manifest 注入；同一视频再次转发沿用旧短链
   await page.reload();
   await page.evaluate(() => { sync('first'); sync('second'); });
-  await panel.waitForSelector('.sph.bad', { timeout: 10000 });
-  assert.match(await panel.$eval('.video.bad .text', (e) => e.textContent), /加密/);
-  assert.match(await panel.$eval('.sph.bad .text', (e) => e.textContent), /此内容暂时无法播放/);
-  assert.equal(await panel.$$eval('#cards li', (l) => l.length), 2);
-  assert.deepEqual(rejected, []);
-
+  await panel.waitForFunction(() => document.querySelector('.result.bad') && document.querySelector('.result.ok'));
+  assert.match(await text('.result.bad .text'), /missing wx_export_id/);
+  assert.equal((await panel.$$('#cards li')).length, 2);
+  assert.equal(shareCalls, 2);
   await panel.screenshot({ path: `${tmp}/panel.png` });
-  await panel.click('#clear');
-  await panel.waitForFunction(() => !document.querySelector('#cards li'));
-  console.log('e2e 通过，截图：', path.relative(root, `${tmp}/panel.png`));
+  console.log('e2e 通过');
 } finally {
   await browser.close();
-  server.close();
+  sites.close();
+  tool.close();
 }

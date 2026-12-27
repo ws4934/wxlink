@@ -2,16 +2,16 @@
 <html lang="zh-CN">
   <head>
     <meta charset="utf-8" />
-    <title>视频号卡片转短链</title>
+    <title>视频号卡片转直链</title>
     <link rel="stylesheet" href="panel.css" />
   </head>
   <body>
     <section>
       <header>
-        <h1>登录状态</h1>
+        <h1>连接状态</h1>
         <button id="refresh" type="button">重新检查</button>
       </header>
-      <ul id="logins"></ul>
+      <ul id="states"></ul>
     </section>
     <section>
       <header>
@@ -19,17 +19,16 @@
         <button id="clear" type="button">清空</button>
       </header>
       <ol id="cards"></ol>
-      <p id="empty">在手机上把视频号视频转发到「文件传输助手」，短链会出现在这里。传输助手网页要保持打开。</p>
+      <p id="empty">在手机上把视频号视频转发到「文件传输助手」，直链会出现在这里。传输助手网页要保持打开。</p>
     </section>
-    <template id="login-item">
-      <li><span class="name"></span><span class="state" role="status"></span><a target="_blank">打开</a></li>
+    <template id="state-item">
+      <li><span class="name"></span><span class="state" role="status"></span></li>
     </template>
     <template id="card-item">
       <li>
         <p class="desc"></p>
         <p class="author"></p>
-        <div class="result video"><span class="text"></span><button type="button"></button></div>
-        <div class="result sph"><span class="text"></span><button type="button"></button></div>
+        <div class="result"><span class="text"></span><button class="retry" type="button">重试</button><button class="copy-link" type="button">复制短链</button><button class="copy-video" type="button">复制直链</button></div>
       </li>
     </template>
     <script type="module" src="panel.js"></script>

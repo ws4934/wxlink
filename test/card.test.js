@@ -14,12 +14,8 @@ const garble = (s) => new TextDecoder('windows-1252').decode(new TextEncoder().e
 
 const EXPECTED = {
   objectId: '14922772523523115026',
-  nonceId: '6582520049237796294',
-  username: 'v2_0600@finder',
   nickname: '问题君',
   desc: '为啥你跟谁都合不来？#人际关系#处世#提升自己',
-  feedType: '4',
-  videoUrl: 'https://finder.video.qq.com/251/20302/stodownload?encfilekey=x&token=y',
 };
 
 test('正常编码的卡片', () => expect(parseCard(escape(XML))).toEqual(EXPECTED));

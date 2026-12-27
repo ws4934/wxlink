@@ -1,5 +1,4 @@
-import { createShortLink, probeVideo } from './api.js';
-import { originRules } from './origin.js';
+import { getShortLink, getVideoUrl } from './api.js';
 
 const FILEHELPER = ['https://filehelper.weixin.qq.com/*', 'https://szfilehelper.weixin.qq.com/*'];
 const MAX_CARDS = 100;
@@ -16,19 +15,23 @@ chrome.runtime.onInstalled.addListener(async () => {
 const load = async () => (await chrome.storage.local.get({ cards: [] })).cards;
 const save = (cards) => chrome.storage.local.set({ cards });
 
-async function convert(card) {
+async function convert({ objectId, nickname, desc }) {
   const cards = await load();
-  const known = cards.find((c) => c.objectId === card.objectId);
-  const others = cards.filter((c) => c !== known);
-  const { url } = known ?? {}; // 短链长期有效，生成过就沿用；直链带时效，每次都用新卡片里的
-  await save([{ ...card, url, error: '', videoSize: 0, videoError: '' }, ...others].slice(0, MAX_CARDS));
-  await originRules;
+  const known = cards.find((c) => c.objectId === objectId);
+  const update = async (fields) => save((await load()).map((c) => (c.objectId === objectId ? { ...c, ...fields } : c)));
 
-  const [video, link] = await Promise.all([
-    probeVideo(card.videoUrl).then((videoSize) => ({ videoSize }), (error) => ({ videoError: error.message })),
-    url ? {} : createShortLink(card).then((url) => ({ url }), (error) => ({ error: error.message })),
-  ]);
-  await save((await load()).map((c) => (c.objectId === card.objectId ? { ...c, ...video, ...link } : c)));
+  // 短链长期有效，生成过就沿用；直链带时效，每次重新解析
+  let shortLink = known?.shortLink;
+  await save([{ objectId, nickname, desc, shortLink }, ...cards.filter((c) => c !== known)].slice(0, MAX_CARDS));
+  try {
+    if (!shortLink) {
+      shortLink = await getShortLink(objectId);
+      await update({ shortLink });
+    }
+    await update({ videoUrl: await getVideoUrl(shortLink) });
+  } catch (error) {
+    await update({ error: error.message });
+  }
 }
 
 // 串行处理：避免存储读写互相覆盖，也避免短时间内请求过多。
