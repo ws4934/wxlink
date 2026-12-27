@@ -1,4 +1,4 @@
-// 真实 Chrome + 模拟的传输助手、转换工具（端口 2022）和解析服务。
+// 真实 Chrome + 模拟的传输助手和转换工具。
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -24,14 +24,8 @@ const sync = {
 };
 
 const json = (res, data) => res.setHeader('Content-Type', 'application/json').end(JSON.stringify(data));
-const sites = https.createServer({ key: fs.readFileSync(`${tmp}/key.pem`), cert: fs.readFileSync(`${tmp}/cert.pem`) }, async (req, res) => {
+const sites = https.createServer({ key: fs.readFileSync(`${tmp}/key.pem`), cert: fs.readFileSync(`${tmp}/cert.pem`) }, (req, res) => {
   const url = new URL(req.url, `https://${req.headers.host}`);
-  let body = '';
-  for await (const chunk of req) body += chunk;
-  if (url.pathname === '/api/fetch_video_profile') {
-    const code = JSON.parse(body).url.split('/').pop();
-    return json(res, code === 'S2' ? { error: 'missing wx_export_id' } : { data: { feedInfo: { videoUrl: `https://finder.video.qq.com/${code}` } } });
-  }
   if (url.pathname.endsWith('/webwxsync')) return json(res, { AddMsgList: sync[url.searchParams.get('batch')] });
   res.setHeader('Content-Type', 'text/html; charset=utf-8').end(`<div class="page page__login page-logined"></div><script>
     window.sync = (batch) => { const x = new XMLHttpRequest(); x.open('POST', '/cgi-bin/mmwebwx-bin/webwxsync?batch=' + batch); x.send('{}'); };
@@ -43,15 +37,27 @@ let shareCalls = 0;
 const tool = http.createServer((req, res) => {
   const url = new URL(req.url, 'http://127.0.0.1');
   if (url.pathname === '/api/channels/status') return json(res, { code: 0, data: { available: true } });
+  const oid = url.searchParams.get('oid');
+  if (url.pathname === '/api/channels/feed/profile') {
+    const media = [{ url: `https://finder.video.qq.com/${oid}`, urlToken: '?token=t', decodeKey: '7' }];
+    return json(res, { code: 0, data: oid === '2' ? { errCode: 1011, errMsg: '作品已删除' } : { errCode: 0, data: { object: { objectDesc: { media } } } } });
+  }
   shareCalls++;
-  json(res, { code: 0, data: { errCode: 0, data: { feedH5Url: `https://weixin.qq.com/sph/S${url.searchParams.get('oid')}` } } });
+  json(res, { code: 0, data: { errCode: 0, data: { feedH5Url: `https://weixin.qq.com/sph/S${oid}` } } });
 });
-const startTool = () => new Promise((resolve, reject) => tool.once('error', reject).listen(2022, '127.0.0.1', resolve));
+// 工具端口映射到空闲端口，不和真正在运行的工具冲突；先占好端口号，之后再启动
+const freePort = await new Promise((resolve) => {
+  const probe = http.createServer().listen(0, '127.0.0.1', () => {
+    const { port } = probe.address();
+    probe.close(() => resolve(port));
+  });
+});
+const startTool = () => new Promise((resolve, reject) => tool.once('error', reject).listen(freePort, '127.0.0.1', resolve));
 
 const target = `127.0.0.1:${sites.address().port}`;
 const browser = await puppeteer.launch({
   channel: 'chrome', pipe: true, enableExtensions: true, userDataDir: `${tmp}/profile`,
-  args: ['--ignore-certificate-errors', `--host-resolver-rules=MAP filehelper.weixin.qq.com ${target},MAP sph.allconning.com ${target}`],
+  args: ['--ignore-certificate-errors', `--host-resolver-rules=MAP filehelper.weixin.qq.com ${target},MAP 127.0.0.1:2022 127.0.0.1:${freePort}`],
 });
 try {
   // 传输助手先打开，插件后安装；转换工具还没启动
@@ -80,13 +86,13 @@ try {
   await panel.bringToFront();
   await panel.click('.copy-video');
   await panel.waitForFunction(() => document.querySelector('.copy-video').textContent === '已复制');
-  assert.equal(await panel.evaluate(() => navigator.clipboard.readText()), 'https://finder.video.qq.com/S14922772523523115026');
+  assert.equal(await panel.evaluate(() => navigator.clipboard.readText()), 'http://127.0.0.1:2022/play?url=https%3A%2F%2Ffinder.video.qq.com%2F14922772523523115026%3Ftoken%3Dt&key=7');
 
   // 刷新后走 manifest 注入；同一视频再次转发沿用旧短链
   await page.reload();
   await page.evaluate(() => { sync('first'); sync('second'); });
   await panel.waitForFunction(() => document.querySelector('.result.bad') && document.querySelector('.result.ok'));
-  assert.match(await text('.result.bad .text'), /missing wx_export_id/);
+  assert.match(await text('.result.bad .text'), /作品已删除/);
   assert.equal((await panel.$$('#cards li')).length, 2);
   assert.equal(shareCalls, 2);
   await panel.screenshot({ path: `${tmp}/panel.png` });

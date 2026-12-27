@@ -1,36 +1,32 @@
-// 作品 ID → sph 短链（wx_channels_download）→ 视频直链（解析服务）
-const TOOL = 'http://127.0.0.1:2022/api/channels';
-const PARSER = 'https://sph.allconning.com/api/fetch_video_profile';
+// 作品 ID → sph 短链 / 视频直链，都由本机的 wx_channels_download 提供。
+const TOOL = 'http://127.0.0.1:2022';
 
-const fetchJson = async (url, init) => (await fetch(url, { signal: AbortSignal.timeout(20000), ...init })).json();
+const fetchJson = async (path) => (await fetch(`${TOOL}/api/channels${path}`, { signal: AbortSignal.timeout(20000) })).json();
 
 export async function toolState() {
   try {
-    const { data } = await fetchJson(`${TOOL}/status`);
+    const { data } = await fetchJson('/status');
     return data.available ? 'ok' : 'no-page';
   } catch {
     return 'down';
   }
 }
 
-export async function getShortLink(objectId) {
+async function query(path) {
   const state = await toolState();
   if (state === 'down') throw new Error('转换工具没有启动');
   if (state === 'no-page') throw new Error('请在转换工具的微信里打开视频号页面');
 
-  const { msg, data } = await fetchJson(`${TOOL}/feed/share_url?oid=${objectId}`);
-  const url = data?.data?.feedH5Url;
-  if (!url) throw new Error(`没有拿到短链：${data?.errMsg ?? msg}`);
-  return url;
+  const { msg, data } = await fetchJson(path);
+  if (data?.errCode !== 0) throw new Error(`转换失败：${data?.errMsg ?? msg}`);
+  return data.data;
 }
 
-export async function getVideoUrl(shortLink) {
-  const { error, data } = await fetchJson(PARSER, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ url: shortLink }),
-  });
-  const url = data?.feedInfo?.videoUrl;
-  if (!url) throw new Error(`解析直链失败：${error ?? data?.errMsg?.title ?? '没有视频地址'}`);
-  return url;
+export const getShortLink = async (objectId) => (await query(`/feed/share_url?oid=${objectId}`)).feedH5Url;
+
+export async function getVideoUrl(objectId) {
+  const { object } = await query(`/feed/profile?oid=${objectId}`);
+  const { url, urlToken, decodeKey } = object.objectDesc.media[0];
+  // 微信给的地址是加密的，经工具的 /play 在本机解密后才能播放
+  return `${TOOL}/play?${new URLSearchParams({ url: url + urlToken, key: decodeKey || '' })}`;
 }

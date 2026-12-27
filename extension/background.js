@@ -20,7 +20,7 @@ async function convert({ objectId, nickname, desc }) {
   const known = cards.find((c) => c.objectId === objectId);
   const update = async (fields) => save((await load()).map((c) => (c.objectId === objectId ? { ...c, ...fields } : c)));
 
-  // 短链长期有效，生成过就沿用；直链带时效，每次重新解析
+  // 短链长期有效，生成过就沿用；直链带时效，每次重新获取
   let shortLink = known?.shortLink;
   await save([{ objectId, nickname, desc, shortLink }, ...cards.filter((c) => c !== known)].slice(0, MAX_CARDS));
   try {
@@ -28,7 +28,7 @@ async function convert({ objectId, nickname, desc }) {
       shortLink = await getShortLink(objectId);
       await update({ shortLink });
     }
-    await update({ videoUrl: await getVideoUrl(shortLink) });
+    await update({ videoUrl: await getVideoUrl(objectId) });
   } catch (error) {
     await update({ error: error.message });
   }
