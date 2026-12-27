@@ -1,3 +1,4 @@
+name: wx-link
 services:
   wx-channels:
     build: .
@@ -11,3 +12,12 @@ services:
     environment: { PUID: 1000, PGID: 1000, TZ: Asia/Shanghai, RESOLUTION: 1920x1080x24 }
     ports: ["127.0.0.1:3000:3000", "127.0.0.1:2022:2022"]
     volumes: [../wechat-data:/config]
+
+  bot:
+    image: node:24-alpine
+    container_name: dev-filehelper-bot
+    command: node /app/main.mjs
+    init: true
+    environment: { TOOL: "http://host.docker.internal:2022", SESSION: /data/session.json, TZ: Asia/Shanghai }
+    ports: ["127.0.0.1:3100:3100"] # 登录二维码页面
+    volumes: [../bot:/app:ro, ../wechat-data/bot:/data]
