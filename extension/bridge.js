@@ -2,5 +2,5 @@
 window.addEventListener('message', (event) => {
   if (event.source !== window || event.data?.source !== 'sph-hook') return;
   const cards = event.data.contents.map(parseCard).filter(Boolean);
-  if (cards.length) chrome.runtime.sendMessage({ type: 'cards', cards });
+  if (cards.length) chrome.runtime.sendMessage({ type: 'captured', cards });
 });

@@ -16,16 +16,18 @@ execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days
 const escape = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 const card = (id, nickname, desc) => ({
   MsgType: 49, AppMsgType: 51, ToUserName: 'filehelper',
-  Content: escape(`<?xml version="1.0"?><msg><appmsg><finderFeed><objectId>${id}</objectId><nickname>${nickname}</nickname><desc>${desc}</desc></finderFeed></appmsg></msg>`),
+  Content: escape(`<?xml version="1.0"?><msg><appmsg><finderFeed><objectId>${id}</objectId><nickname>${nickname}</nickname><desc>${desc}</desc><mediaList><media><coverUrl>https://wxapp.tc.qq.com/cover/${id}</coverUrl><videoPlayDuration>169</videoPlayDuration></media></mediaList></finderFeed></appmsg></msg>`),
 });
 const sync = {
   first: [{ MsgType: 51, ToUserName: 'filehelper', Content: '' }, card('14922772523523115026', '问题君', '你一定要有“收拾”别人的能力#人际关系')],
   second: [card('2', '另一位作者', '解析不了的视频')],
+  third: [card('3', '关闭时转发的', '不应出现')],
 };
 
 const json = (res, data) => res.setHeader('Content-Type', 'application/json').end(JSON.stringify(data));
 const sites = https.createServer({ key: fs.readFileSync(`${tmp}/key.pem`), cert: fs.readFileSync(`${tmp}/cert.pem`) }, async (req, res) => {
   const url = new URL(req.url, `https://${req.headers.host}`);
+  if (url.pathname.startsWith('/cover/')) return res.setHeader('Content-Type', 'image/png').end(fs.readFileSync(path.join(root, 'extension/icons/128.png')));
   if (url.pathname === '/api/fetch_video_profile') {
     let body = '';
     for await (const chunk of req) body += chunk;
@@ -63,7 +65,7 @@ const startTool = () => new Promise((resolve, reject) => tool.once('error', reje
 const target = `127.0.0.1:${sites.address().port}`;
 const browser = await puppeteer.launch({
   channel: 'chrome', pipe: true, enableExtensions: true, userDataDir: `${tmp}/profile`,
-  args: ['--ignore-certificate-errors', `--host-resolver-rules=MAP filehelper.weixin.qq.com ${target},MAP sph.allconning.com ${target},MAP 127.0.0.1:2022 127.0.0.1:${freePort}`],
+  args: ['--ignore-certificate-errors', `--host-resolver-rules=MAP filehelper.weixin.qq.com ${target},MAP sph.allconning.com ${target},MAP finder.video.qq.com ${target},MAP 127.0.0.1:2022 127.0.0.1:${freePort}`],
 });
 try {
   // 传输助手先打开，插件后安装；转换工具还没启动
@@ -74,42 +76,58 @@ try {
   await browser.defaultBrowserContext().overridePermissions(`chrome-extension://${id}`, ['clipboard-read', 'clipboard-write']);
 
   const panel = await browser.newPage();
-  await panel.setViewport({ width: 380, height: 480 });
+  await panel.setViewport({ width: 360, height: 520 });
   await panel.goto(`chrome-extension://${id}/panel.html`);
   const text = (selector) => panel.$eval(selector, (e) => e.textContent);
   await panel.waitForSelector('#states .bad');
-  assert.equal(await text('#states'), '文件传输助手已登录转换工具未启动');
+  assert.equal(await text('#states .ok'), '传输助手已登录');
+  assert.match(await text('#states .bad'), /转换工具没有启动/);
+  await panel.screenshot({ path: `${tmp}/empty.png` });
   await page.evaluate(() => sync('first'));
-  await panel.waitForSelector('.result.bad');
-  assert.equal(await text('.result.bad .text'), '转换工具没有启动');
+  await panel.waitForSelector('.note.bad');
+  assert.equal(await text('.note.bad'), '转换工具没有启动');
+  await panel.waitForSelector('.cover img:not([hidden])'); // 封面不依赖转换工具
 
   // 启动工具后点重试
   await startTool();
-  await panel.click('#refresh');
   await panel.waitForFunction(() => document.querySelectorAll('#states .ok').length === 2);
   await panel.click('.retry');
-  await panel.waitForSelector('.result.ok');
+  await panel.waitForSelector('[data-copy=local]:not([hidden])');
   await panel.bringToFront();
   for (const [button, expected] of [
-    ['.copy-link', 'https://weixin.qq.com/sph/S14922772523523115026'],
-    ['.copy-public', 'https://finder.video.qq.com/S14922772523523115026'],
-    ['.copy-video', 'http://127.0.0.1:2022/play?url=https%3A%2F%2Ffinder.video.qq.com%2F14922772523523115026%3Ftoken%3Dt&key=7'],
+    ['[data-copy=short]', 'https://weixin.qq.com/sph/S14922772523523115026'],
+    ['[data-copy=public]', 'https://finder.video.qq.com/S14922772523523115026'],
+    ['[data-copy=local]', 'http://127.0.0.1:2022/play?url=https%3A%2F%2Ffinder.video.qq.com%2F14922772523523115026%3Ftoken%3Dt&key=7'],
   ]) {
     await panel.click(button);
-    await panel.waitForFunction((b) => document.querySelector(b).textContent === '已复制', {}, button);
+    await panel.waitForFunction((b) => document.querySelector(b).dataset.hint === '已复制', {}, button);
     assert.equal(await panel.evaluate(() => navigator.clipboard.readText()), expected);
   }
 
   // 刷新后走 manifest 注入；同一视频再次转发沿用旧短链
   await page.reload();
   await page.evaluate(() => { sync('first'); sync('second'); });
-  await panel.waitForFunction(() => document.querySelector('.result.bad') && document.querySelector('.result.ok'));
-  assert.match(await text('.result.bad .text'), /作品已删除/);
-  await panel.click('.result.bad .copy-public');
-  await panel.waitForFunction(() => document.querySelector('.result.bad .text').textContent.includes('missing wx_export_id'));
+  await panel.waitForFunction(() => document.querySelector('#cards li:first-child .note.bad')?.textContent.includes('作品已删除'));
+  await panel.click('#cards li:first-child [data-copy=public]');
+  await panel.waitForFunction(() => document.querySelector('.note.bad').textContent.includes('missing wx_export_id'));
   assert.equal((await panel.$$('#cards li')).length, 2);
   assert.equal(shareCalls, 2);
   await panel.screenshot({ path: `${tmp}/panel.png` });
+
+  // 总开关：关闭时忽略新卡片并在图标上标出，重新打开后恢复
+  const badge = () => panel.evaluate(() => chrome.action.getBadgeText({}));
+  await panel.click('#enabled');
+  await panel.waitForSelector('body.paused');
+  await page.evaluate(() => sync('third'));
+  await new Promise((resolve) => setTimeout(resolve, 800));
+  assert.equal((await panel.$$('#cards li')).length, 2);
+  assert.equal(await badge(), '关');
+  await panel.emulateMediaFeatures([{ name: 'prefers-color-scheme', value: 'dark' }]);
+  await panel.screenshot({ path: `${tmp}/paused-dark.png` });
+  await panel.click('#enabled');
+  await page.evaluate(() => sync('third'));
+  await panel.waitForFunction(() => document.querySelectorAll('#cards li').length === 3);
+  assert.equal(await badge(), '');
   console.log('e2e 通过');
 } finally {
   await browser.close();

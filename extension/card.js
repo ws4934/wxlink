@@ -29,7 +29,13 @@
     const xml = new DOMParser().parseFromString(restoreEmoji(fixMojibake(unescaped)).trim(), 'text/xml');
     const text = (tag) => xml.querySelector(`appmsg > finderFeed > ${tag}`)?.textContent.trim() ?? '';
 
-    const card = { objectId: text('objectId'), nickname: text('nickname'), desc: text('desc') };
+    const card = {
+      objectId: text('objectId'),
+      nickname: text('nickname'),
+      desc: text('desc'),
+      duration: Number(text('mediaList > media > videoPlayDuration')),
+      coverUrl: text('mediaList > media > coverUrl').replace(/^https?:\/\/wxapp\.tc\.qq\.com/, 'https://finder.video.qq.com'),
+    };
     return card.objectId ? card : null;
   };
 })();
