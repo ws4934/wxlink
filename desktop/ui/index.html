@@ -12,15 +12,17 @@
         <input id="power" type="checkbox" role="switch" aria-labelledby="power-label" />
       </label>
 
-      <section>
-        <h2>文件传输助手</h2>
-        <label class="row">
-          <span><strong>监听微信</strong><small id="wechat-listen-note">关闭后不再处理转发的新卡片</small></span>
-          <input id="wechat-listen" type="checkbox" role="switch" aria-labelledby="wechat-listen-note" />
-        </label>
-        <ul id="accounts"></ul>
-        <button id="add" class="button wide" type="button">添加账号</button>
-      </section>
+      <nav>
+        <button id="nav-history" type="button" aria-current="page">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M9.5 3 14 7.2l-4.5 4.2V9C6 9 3.7 10.2 2 13c.3-4.3 2.9-7.2 7.5-7.6z" /></svg>最近转发
+        </button>
+        <button id="nav-wecom" type="button" hidden>
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 3.5h11v7.5H8l-3 2.5V11H2.5z" /></svg>企业微信<small id="wecom-state"></small>
+        </button>
+        <button id="nav-settings" type="button">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 5h6m4 0h2M2 11h2m4 0h6" /><circle cx="10" cy="5" r="2" /><circle cx="6" cy="11" r="2" /></svg>设置
+        </button>
+      </nav>
 
       <section id="wechat" hidden>
         <h2>电脑微信</h2>
@@ -31,52 +33,76 @@
         </div>
       </section>
 
-      <section id="wecom" hidden>
-        <h2>企业微信</h2>
-        <p id="wecom-state" class="hint"></p>
-        <p id="wecom-error" class="notice" hidden></p>
-        <button id="wecom-fda" class="button wide" type="button" hidden>开启完全磁盘访问权限</button>
-        <button id="wecom-ax" class="button wide" type="button" hidden>开启辅助功能权限</button>
+      <section>
+        <div class="head"><h2>文件传输助手</h2><button id="add" class="quiet" type="button">添加账号</button></div>
         <label class="row">
-          <span><strong>监听企业微信</strong><small id="wecom-listen-note">后台监听单聊视频号卡片并自动回复（企业微信窗口不要最小化）</small></span>
-          <input id="wecom-listen" type="checkbox" role="switch" aria-labelledby="wecom-listen-note" />
+          <span><strong id="wechat-listen-label">监听微信</strong><small>关闭后不再处理转发的新卡片</small></span>
+          <input id="wechat-listen" type="checkbox" role="switch" aria-labelledby="wechat-listen-label" />
         </label>
-        <label class="row">
-          <span><strong>只记录不回复</strong><small>调试用：生成链接但不发出</small></span>
-          <input id="wecom-dry" type="checkbox" role="switch" />
-        </label>
-        <div class="actions">
-          <button id="wecom-resign" class="button" type="button">处理企业微信</button>
-          <button id="wecom-restore" class="button" type="button">还原官方签名</button>
-          <button id="wecom-scan" class="button" type="button">获取密钥</button>
-        </div>
-        <p id="wecom-progress" class="hint" role="status"></p>
-        <ul id="wecom-records"></ul>
-        <button id="wecom-clear" class="quiet" type="button" hidden>清空企业微信记录</button>
+        <ul id="accounts"></ul>
       </section>
-
-      <button id="settings-open" class="button wide" type="button" aria-pressed="false">设置</button>
     </aside>
 
     <main id="history">
-      <header><h1>最近转发</h1><button id="clear" class="quiet" type="button">清空</button></header>
-      <ol id="records"></ol>
+      <header><h1>最近转发</h1><button id="clear" class="quiet" type="button" hidden>清空</button></header>
+      <ol id="records" class="records" hidden></ol>
       <div id="setup" hidden>
-        <p class="desc">还差几步就能用</p>
-        <ol>
-          <li id="step-cert"><span><strong>安装证书</strong><small>只有这台电脑有，用来读取微信的视频号页面。需要输入 Mac 密码</small></span><button class="button" type="button">安装</button></li>
+        <p class="title">还差几步就能用</p>
+        <ol class="steps">
+          <li id="step-cert"><span><strong>安装证书</strong><small>用来读取微信里的视频号页面，要输入 Mac 密码</small></span><button class="button" type="button">安装</button></li>
           <li id="step-account"><span><strong>添加文件传输助手账号</strong><small>用平时转发视频的手机微信扫码</small></span><button class="button" type="button">添加</button></li>
           <li id="step-channels"><span><strong>在电脑微信里打开视频号</strong><small>打开后停在那个页面，不要关</small></span><button class="button" type="button">打开微信</button></li>
         </ol>
       </div>
-      <div id="empty">
-        <p class="desc">还没有转发记录</p>
-        <p class="meta">在手机上把视频号视频转发给「文件传输助手」，它会直接在聊天里回复链接。</p>
+      <div id="empty" class="empty">
+        <p id="empty-title" class="title"></p>
+        <p id="empty-note"></p>
+      </div>
+    </main>
+
+    <main id="wecom" hidden>
+      <header><h1>企业微信</h1></header>
+      <div class="groups">
+        <p id="wecom-error" class="notice" hidden></p>
+        <p id="wecom-progress" class="progress" role="status"></p>
+
+        <section id="wecom-setup" hidden>
+          <h2>开始前的准备</h2>
+          <ol class="steps">
+            <li id="step-fda"><span><strong>允许访问磁盘</strong><small>用来读取企业微信的消息。勾选「视频号转链接」后重新打开软件</small></span><button class="button" type="button">去开启</button></li>
+            <li id="step-sign"><span><strong>处理企业微信</strong><small>会先备份原版，再退出并重启企业微信</small></span><button class="button" type="button">处理</button></li>
+            <li id="step-key"><span><strong>获取密钥</strong><small>先登录企业微信，大约需要一分钟</small></span><button class="button" type="button">获取</button></li>
+            <li id="step-ax"><span><strong>允许辅助功能</strong><small>用来把链接发到聊天里</small></span><button class="button" type="button">去开启</button></li>
+          </ol>
+        </section>
+
+        <section>
+          <label id="wecom-listen-item" class="item">
+            <div><strong id="wecom-listen-label">监听企业微信</strong><small id="wecom-listen-note"></small></div>
+            <input id="wecom-listen" type="checkbox" role="switch" aria-labelledby="wecom-listen-label" />
+          </label>
+          <label id="wecom-dry-item" class="item">
+            <div><strong id="wecom-dry-label">只记录不回复</strong><small>调试用，生成链接但不发出去</small></div>
+            <input id="wecom-dry" type="checkbox" role="switch" aria-labelledby="wecom-dry-label" />
+          </label>
+          <div id="wecom-sign-item" class="item">
+            <div><strong><span>企业微信签名</span><span id="wecom-sign" class="badge"></span></strong><small>获取密钥时需要处理过的版本，不用了可以还原</small></div>
+            <div class="actions">
+              <button id="wecom-resign" class="button" type="button">处理</button>
+              <button id="wecom-restore" class="button" type="button">还原官方版本</button>
+            </div>
+          </div>
+        </section>
+
+        <section id="wecom-history" hidden>
+          <div class="head"><h2>回复记录</h2><button id="wecom-clear" class="quiet" type="button">清空</button></div>
+          <ol id="wecom-records" class="records"></ol>
+        </section>
       </div>
     </main>
 
     <main id="settings" hidden>
-      <header><h1>设置</h1><button id="settings-close" class="quiet" type="button">返回</button></header>
+      <header><h1>设置</h1></header>
       <div class="groups">
         <section>
           <h2>回复</h2>
@@ -146,20 +172,20 @@
     <p id="toast" role="status"></p>
 
     <template id="account">
-      <li><span class="initial"></span><span class="who"><strong></strong><small></small></span><button class="quiet relogin" type="button">登录</button><button class="quiet remove" type="button" aria-label="移除账号" title="移除账号">移除</button></li>
+      <li><span class="initial"></span><span class="who"><strong></strong><small></small></span><button class="quiet remove" type="button" aria-label="移除账号" title="移除账号">移除</button><button class="button relogin" type="button">登录</button></li>
     </template>
     <template id="record">
       <li>
         <div class="cover"><img alt="" width="54" height="72" loading="lazy" /></div>
         <div class="body">
           <p class="desc"></p>
-          <p class="meta"><span class="author"></span><span class="from"></span><time></time></p>
+          <p class="meta"><span class="author"></span><span class="from"></span><time></time><span class="state"></span></p>
           <p class="error"></p>
           <p class="meta pending">正在转换…</p>
         </div>
         <div class="actions">
-          <button class="button" data-kind="public" type="button" title="由第三方网站解析，点击时获取">公网直链</button>
-          <button class="button" data-kind="short" type="button">短链</button>
+          <button class="button" data-kind="public" type="button" title="复制公网直链，由第三方网站解析"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="2" /><path d="M10.5 3.3A1.5 1.5 0 0 0 9 2.5H4A1.5 1.5 0 0 0 2.5 4v5a1.5 1.5 0 0 0 .8 1.3" /></svg>公网直链</button>
+          <button class="button" data-kind="short" type="button" title="复制短链"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="2" /><path d="M10.5 3.3A1.5 1.5 0 0 0 9 2.5H4A1.5 1.5 0 0 0 2.5 4v5a1.5 1.5 0 0 0 .8 1.3" /></svg>短链</button>
         </div>
       </li>
     </template>

@@ -92,11 +92,13 @@ function createRecord(record) {
   item.querySelector('.cover').dataset.initial = [...record.nickname][0] ?? '';
   const image = item.querySelector('img');
   image.onerror = () => image.remove();
-  image.src = record.cover.replace(/^https?:\/\/wxapp\.tc\.qq\.com/, 'https://finder.video.qq.com');
+  if (!record.cover) image.remove();
+  else image.src = record.cover.replace(/^https?:\/\/wxapp\.tc\.qq\.com/, 'https://finder.video.qq.com');
   item.querySelector('.desc').textContent = record.desc || '无描述';
   item.querySelector('.author').textContent = record.nickname;
   item.querySelector('.from').textContent = `来自 ${record.account}`;
   item.querySelector('time').textContent = formatTime(record.time);
+  item.querySelector('.state').textContent = record.state ?? '';
   item.querySelector('.error').textContent = record.error;
   item.querySelector('.pending').hidden = !!(record.link || record.error);
   item.querySelector('[data-kind=short]').hidden = !record.link;
@@ -114,9 +116,14 @@ function createRecord(record) {
   }
   return item;
 }
+function renderEmpty(hidden, title, note) {
+  $('empty').hidden = hidden;
+  $('empty-title').textContent = title;
+  $('empty-note').textContent = note;
+}
 let shown = '';
 function renderRecords(records) {
-  $('empty').hidden = records.length > 0;
+  renderEmpty(records.length > 0, '还没有转发记录', '在手机上把视频号视频转发给「文件传输助手」，它会直接在聊天里回复链接。');
   $('records').hidden = $('clear').hidden = !records.length;
   const key = JSON.stringify(records);
   if (key === shown) return; // 没有变化就不重建，避免封面闪动
@@ -124,17 +131,20 @@ function renderRecords(records) {
   $('records').replaceChildren(...records.map(createRecord));
 }
 
-/* 设置 */
-function showSettings(on) {
-  $('settings').hidden = !on;
-  $('history').hidden = on;
-  $('settings-open').setAttribute('aria-pressed', on);
+/* 页面切换 */
+const VIEWS = ['history', 'wecom', 'settings'];
+for (const view of VIEWS) {
+  $(`nav-${view}`).onclick = () => {
+    for (const name of VIEWS) {
+      $(name).hidden = name !== view;
+      $(`nav-${name}`).setAttribute('aria-current', name === view ? 'page' : 'false');
+    }
+  };
 }
-$('settings-open').onclick = () => showSettings($('settings').hidden);
-$('settings-close').onclick = () => showSettings(false);
 
+/* 设置 */
 const CERTIFICATES = {
-  mitmproxy: ['mitmproxy 证书', '和你电脑上的 mitmproxy 共用一张，已经在用就不用管'],
+  mitmproxy: ['mitmproxy 证书', '和电脑上的 mitmproxy 共用一张'],
   sunny_net: ['工具自带证书', '所有人都是同一张，私钥是公开的，建议换成专属证书'],
   generated: ['本机专属证书', '只有这台电脑有，最安全'],
   configured: ['自定义证书', '在配置文件里指定的'],
@@ -221,86 +231,77 @@ function renderSetup(channels) {
   // 视频号会偶尔断开，已经用过之后由左边单独提示，不再整页引导
   const needed = ready && !!certificate && (!steps.cert || !steps.account);
   $('setup').hidden = !needed;
-  if (needed) $('empty').hidden = $('records').hidden = $('clear').hidden = true;
+  // 引导里已经有「打开视频号」这一步，左边不重复提示
+  if (needed) $('empty').hidden = $('records').hidden = $('clear').hidden = $('wechat').hidden = true;
 }
 $('step-cert').querySelector('button').onclick = installCertificate;
 $('step-account').querySelector('button').onclick = act(() => login('new'));
 $('step-channels').querySelector('button').onclick = act(() => request('POST', '/app/wechat'));
 
 /* 企业微信 */
-let wecomState;
-const WECOM_SIGN = { ready: '已处理', official: '未处理', adhoc: '需重新处理', missing: '未安装' };
-function renderWeCom() {
-  const w = wecomState;
-  if (!w) return;
-  $('wecom').hidden = false;
-  const parts = [];
-  if (w.busy) {
-    parts.push(w.progress || '处理中…');
-  } else {
-    parts.push(`签名：${WECOM_SIGN[w.sign] ?? w.sign}`);
-    parts.push(`密钥：${w.key === 'ready' ? '已就绪' : w.key === 'scanning' ? '扫描中' : '未获取'}`);
-    parts.push(w.listening ? '监听中' : '未监听');
-    parts.push(w.running ? '企业微信已登录' : '企业微信未运行');
-    parts.push(`回复：${w.reply_mode === 'public' ? '直链' : '短链'}`);
-    if (!w.full_disk_access) parts.push('需开启完全磁盘访问权限');
-    if (!w.ax_trusted) parts.push('需开启辅助功能权限才能自动回复');
+const WECOM_SIGN = { ready: '已处理', official: '官方版本', adhoc: '需重新处理', missing: '未安装' };
+const WECOM_STATUS = { replied: '已回复', recorded: '只记录' };
+let wecomShown = '';
+function renderWeCom(w) {
+  const busy = !!w.busy;
+  const hasKey = w.key === 'ready';
+  const canRestore = w.backup && w.sign !== 'official';
+  // 签名只在获取密钥时用到，已经有密钥就不用再处理
+  const steps = { fda: w.full_disk_access, sign: w.sign === 'ready' || hasKey, key: hasKey, ax: w.ax_trusted };
+  const prepared = Object.values(steps).every(Boolean);
+
+  $('nav-wecom').hidden = !w.installed && !w.backup;
+  $('wecom-state').textContent = busy ? '处理中' : w.error ? '出错' : !prepared ? '待设置' : w.listening ? '监听中' : '未监听';
+  $('wecom-state').className = !busy && w.error ? 'error' : '';
+  $('wecom-error').hidden = busy || !w.error;
+  $('wecom-error').textContent = w.error;
+  $('wecom-progress').textContent = busy ? w.progress || '处理中…' : '';
+
+  $('wecom-setup').hidden = !w.installed || prepared;
+  for (const [name, done] of Object.entries(steps)) {
+    $(`step-${name}`).classList.toggle('done', done);
+    $(`step-${name}`).querySelector('button').disabled = busy;
   }
-  $('wecom-state').textContent = parts.join(' · ');
-  $('wecom-progress').textContent = w.busy ? (w.progress || '') : '';
-  $('wecom-error').hidden = !w.error;
-  $('wecom-error').textContent = w.error || '';
-  $('wecom-fda').hidden = !!w.full_disk_access;
-  $('wecom-ax').hidden = !!w.ax_trusted;
-  $('wecom-listen').checked = !!w.listening;
-  $('wecom-dry').checked = !!w.dry_run;
-  $('wecom-resign').hidden = w.sign === 'ready';
-  $('wecom-restore').hidden = !w.backup || w.sign === 'official';
-  $('wecom-scan').hidden = w.key === 'ready' || !!w.busy;
-  $('wecom-listen').disabled = !!w.busy || w.key !== 'ready';
-  const records = w.records || [];
-  $('wecom-clear').hidden = !records.length;
-  $('wecom-records').replaceChildren(...records.slice(0, 5).map((r) => {
-    const li = document.createElement('li');
-    const title = document.createElement('strong');
-    title.textContent = r.title || r.nickname || r.chat;
-    const meta = document.createElement('small');
-    meta.textContent = `${r.chat} · ${formatTime(r.time)}`;
-    const link = document.createElement('small');
-    link.textContent = r.link || r.error || '';
-    li.append(title, meta, link);
-    if (r.video) {
-      const copy = document.createElement('button');
-      copy.className = 'quiet';
-      copy.type = 'button';
-      copy.textContent = '复制直链';
-      copy.onclick = async () => {
-        try {
-          await request('POST', '/app/copy', r.video);
-          toast('已复制直链');
-        } catch (error) {
-          toast(error.message);
-        }
-      };
-      li.append(copy);
-    }
-    return li;
-  }));
+
+  $('wecom-listen-item').hidden = !hasKey && !w.listening;
+  $('wecom-dry-item').hidden = !hasKey;
+  $('wecom-listen').checked = w.listening;
+  $('wecom-listen').disabled = busy;
+  $('wecom-listen-note').textContent = w.running
+    ? `收到单聊里的视频号卡片，自动回复${w.reply_mode === 'public' ? '公网直链' : '短链'}。企业微信窗口不要最小化`
+    : '企业微信没有运行，打开后才能回复';
+  $('wecom-dry').checked = w.dry_run;
+
+  $('wecom-sign-item').hidden = !canRestore && !hasKey;
+  badge($('wecom-sign'), w.sign === 'ready', WECOM_SIGN[w.sign] ?? '无法识别');
+  if (w.sign === 'official') $('wecom-sign').className = 'badge';
+  $('wecom-resign').hidden = w.sign === 'ready' || !hasKey;
+  $('wecom-restore').hidden = !canRestore;
+  $('wecom-resign').disabled = $('wecom-restore').disabled = busy;
+
+  $('wecom-history').hidden = !w.records.length;
+  const key = JSON.stringify(w.records);
+  if (key === wecomShown) return;
+  wecomShown = key;
+  $('wecom-records').replaceChildren(
+    ...w.records.map((r) =>
+      createRecord({ ...r, desc: r.title, nickname: r.nickname || r.chat, account: r.chat, state: WECOM_STATUS[r.status] }),
+    ),
+  );
 }
 async function refreshWeCom() {
   try {
-    wecomState = await request('GET', '/app/wecom');
-    renderWeCom();
+    renderWeCom(await request('GET', '/app/wecom'));
   } catch (_) { /* ignore */ }
 }
 $('wecom-listen').onchange = act(() => request('PUT', '/app/wecom/listening', $('wecom-listen').checked));
 $('wecom-dry').onchange = act(() => request('PUT', '/app/wecom/dry-run', $('wecom-dry').checked));
-$('wecom-scan').onclick = act(async () => { await request('POST', '/app/wecom/scan'); toast('正在获取密钥，请稍候'); });
-$('wecom-resign').onclick = act(async () => { toast('正在处理企业微信，会退出并重启它'); await request('POST', '/app/wecom/resign'); toast('企业微信已处理'); });
+$('step-key').querySelector('button').onclick = act(() => request('POST', '/app/wecom/scan'));
+$('step-sign').querySelector('button').onclick = $('wecom-resign').onclick = act(async () => { toast('正在处理企业微信，会退出并重启它'); await request('POST', '/app/wecom/resign'); toast('企业微信已处理'); });
 $('wecom-restore').onclick = act(async () => { toast('正在还原企业微信'); await request('POST', '/app/wecom/restore'); toast('已还原官方版本'); });
 $('wecom-clear').onclick = act(() => request('DELETE', '/app/wecom/records'));
-$('wecom-fda').onclick = act(async () => { await request('POST', '/app/wecom/permissions/full-disk'); toast('请在系统设置里勾选「视频号转链接」，然后重新打开软件'); });
-$('wecom-ax').onclick = act(async () => { await request('POST', '/app/wecom/permissions/accessibility'); toast('请在系统设置里勾选「视频号转链接」'); });
+$('step-fda').querySelector('button').onclick = act(async () => { await request('POST', '/app/wecom/permissions/full-disk'); toast('请在系统设置里勾选「视频号转链接」，然后重新打开软件'); });
+$('step-ax').querySelector('button').onclick = act(async () => { await request('POST', '/app/wecom/permissions/accessibility'); toast('请在系统设置里勾选「视频号转链接」'); });
 
 /* 状态 */
 let ready = false;
@@ -324,13 +325,17 @@ async function refresh() {
   if (!$('power').disabled) $('power').checked = running;
   $('power-label').textContent = !running ? '已停止' : ready ? '运行中' : '正在启动…';
   $('power-note').textContent = !running ? state.error || '网络设置已还原' : ready ? '转发视频就会自动回复' : '';
+  $('power-note').className = !running && state.error ? 'error' : '';
   $('wechat').hidden = !ready;
   $('channels-ok').hidden = !state.channels;
   $('channels-missing').hidden = state.channels;
   $('autostart').checked = state.autostart;
   $('add').disabled = $('reply').disabled = !ready;
   refreshWeCom();
-  if (!reply) return;
+  if (!reply) {
+    if (!shown) renderEmpty(false, running ? '正在启动…' : '已停止', running ? '' : '打开左上角的开关，就能继续转换和回复。');
+    return;
+  }
   accounts = reply.accounts;
   $('wechat-listen').checked = !reply.paused;
   $('wechat-listen').disabled = !ready;
