@@ -2,7 +2,7 @@ name: wx-link
 services:
   wx-channels:
     build: .
-    image: dev-wx-channels:v261123
+    image: dev-wx-channels:v261123-reply
     container_name: dev-wx-channels
     hostname: wx-linux # 固定不变，微信才会认为是同一台设备
     shm_size: 1gb # 默认 64 MB 会让视频号页面崩溃
@@ -12,12 +12,3 @@ services:
     environment: { PUID: 1000, PGID: 1000, TZ: Asia/Shanghai, RESOLUTION: 1920x1080x24 }
     ports: ["127.0.0.1:3000:3000", "127.0.0.1:2022:2022"]
     volumes: [../wechat-data:/config]
-
-  bot:
-    image: node:24-alpine
-    container_name: dev-filehelper-bot
-    command: node /app/main.mjs
-    init: true
-    environment: { TOOL: "http://host.docker.internal:2022", SESSION: /data/session.json, TZ: Asia/Shanghai }
-    ports: ["127.0.0.1:3100:3100"] # 登录二维码页面
-    volumes: [../bot:/app:ro, ../wechat-data/bot:/data]

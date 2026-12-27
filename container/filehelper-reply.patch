@@ -1,0 +1,370 @@
+diff --git a/internal/api/client.go b/internal/api/client.go
+index 591386a..5b6c76f 100644
+--- a/internal/api/client.go
++++ b/internal/api/client.go
+@@ -79,6 +79,7 @@ func NewAPIClient(
+ 		db:                          db,
+ 		logger:                      &logger,
+ 		static_assets:               static_assets,
++		file_helper:                 NewFileHelperHandler(),
+ 		download_task_broadcaster:   download_task_broadcaster,
+ 		event_publisher:             event_publisher,
+ 		runtime_status_service:      runtime_status_service,
+@@ -101,6 +102,7 @@ func NewAPIClient(
+ 	// api_client.file_helper.SetSphAutoDownloadCallback(api_client.auto_download_sph_video)
+ 
+ 	api_client.SetupRoutes()
++	api_client.start_filehelper_reply()
+ 	// api_client.http_handler = api_client.build_http_handler()
+ 	return api_client
+ }
+diff --git a/internal/api/filehelper_reply.go b/internal/api/filehelper_reply.go
+new file mode 100644
+index 0000000..d08daa4
+--- /dev/null
++++ b/internal/api/filehelper_reply.go
+@@ -0,0 +1,116 @@
++package api
++
++import (
++	"encoding/json"
++	"errors"
++	"fmt"
++	"path/filepath"
++	"time"
++
++	"github.com/rs/zerolog"
++	"github.com/spf13/viper"
++
++	"wx_channel/internal/adapter"
++	"wx_channel/pkg/filehelper"
++)
++
++// start_filehelper_reply keeps the file transfer helper online in the
++// background and answers every forwarded Channels card with its share link.
++func (c *APIClient) start_filehelper_reply() {
++	c.file_helper.session_file = filepath.Join(c.cfg.WorkDir, "filehelper_session.json")
++	client := c.file_helper.GetClient()
++	c.file_helper.SetFinderAutoDownloadCallback(func(object_id, _ string) error {
++		return reply_share_url(client, object_id, fetch_share_url, c.logger)
++	})
++	go c.file_helper.receive_forever(client, c.logger)
++}
++
++func reply_share_url(client interface{ SendText(string) error }, object_id string, fetch func(string) (string, error), logger *zerolog.Logger) error {
++	text, err := fetch(object_id)
++	if err != nil {
++		text = "转换失败：" + err.Error()
++	}
++	fmt.Println("[文件传输助手]", object_id, "→", text)
++	if err := client.SendText(text); err != nil {
++		fmt.Println("[文件传输助手] 回复失败：", err)
++		logger.Error().Err(err).Str("object_id", object_id).Msg("filehelper reply failed")
++		return err
++	}
++	return nil
++}
++
++func fetch_share_url(object_id string) (string, error) {
++	channels, ok := adapter.Get("wxchannels").(interface {
++		FetchChannelsFeedShareUrl(oid string) (json.RawMessage, error)
++	})
++	if !ok {
++		return "", errors.New("视频号模块没有启用")
++	}
++	raw, err := channels.FetchChannelsFeedShareUrl(object_id)
++	if err != nil {
++		return "", fmt.Errorf("请在工具的微信里重新打开视频号页面（%w）", err)
++	}
++	return parse_share_url(raw)
++}
++
++func parse_share_url(raw json.RawMessage) (string, error) {
++	var result struct {
++		ErrCode int    `json:"errCode"`
++		ErrMsg  string `json:"errMsg"`
++		Data    struct {
++			FeedH5Url string `json:"feedH5Url"`
++		} `json:"data"`
++	}
++	if err := json.Unmarshal(raw, &result); err != nil {
++		return "", err
++	}
++	if result.ErrCode != 0 || result.Data.FeedH5Url == "" {
++		return "", errors.New(result.ErrMsg)
++	}
++	return result.Data.FeedH5Url, nil
++}
++
++func (h *FileHelperHandler) receive_forever(client *filehelper.Client, logger *zerolog.Logger) {
++	for ; ; time.Sleep(time.Second) {
++		if !client.IsLoggedIn() {
++			continue
++		}
++		status, err := client.WaitSyncCheck()
++		if err != nil {
++			logger.Warn().Err(err).Msg("filehelper sync check failed")
++			time.Sleep(5 * time.Second)
++			continue
++		}
++		if status == "logout" {
++			fmt.Println("[文件传输助手] 已掉线，请打开 /filehelper 页面重新扫码")
++			client.ClearSession()
++			continue
++		}
++		if status != "hasMsg" {
++			continue
++		}
++		resp, err := client.SyncMessages()
++		if err != nil {
++			logger.Warn().Err(err).Msg("filehelper sync failed")
++			continue
++		}
++		if viper.GetBool("filehelper.enabled") {
++			h.process_finder_messages(resp.AddMsgList)
++		}
++	}
++}
++
++// is_new reports whether a message has not been handled yet. The web page and
++// the background loop may both receive the same message.
++func (h *FileHelperHandler) is_new(msg_id string) bool {
++	h.mu.Lock()
++	defer h.mu.Unlock()
++	if h.seen[msg_id] {
++		return false
++	}
++	if h.seen == nil || len(h.seen) > 1000 {
++		h.seen = map[string]bool{}
++	}
++	h.seen[msg_id] = true
++	return true
++}
+diff --git a/internal/api/filehelper_reply_test.go b/internal/api/filehelper_reply_test.go
+new file mode 100644
+index 0000000..9b2ac3d
+--- /dev/null
++++ b/internal/api/filehelper_reply_test.go
+@@ -0,0 +1,50 @@
++package api
++
++import (
++	"errors"
++	"testing"
++	"time"
++
++	"github.com/rs/zerolog"
++)
++
++type fake_sender struct{ sent []string }
++
++func (f *fake_sender) SendText(text string) error { f.sent = append(f.sent, text); return nil }
++
++func TestReplyShareUrl(t *testing.T) {
++	logger := zerolog.Nop()
++	sender := &fake_sender{}
++	reply_share_url(sender, "1", func(string) (string, error) { return "https://weixin.qq.com/sph/Abc", nil }, &logger)
++	reply_share_url(sender, "1", func(string) (string, error) { return "", errors.New("没连上") }, &logger)
++	if len(sender.sent) != 2 || sender.sent[0] != "https://weixin.qq.com/sph/Abc" || sender.sent[1] != "转换失败：没连上" {
++		t.Fatalf("unexpected replies: %v", sender.sent)
++	}
++}
++
++func TestParseShareUrl(t *testing.T) {
++	url, err := parse_share_url([]byte(`{"errCode":0,"errMsg":"ok","data":{"feedH5Url":"https://weixin.qq.com/sph/Abc"}}`))
++	if err != nil || url != "https://weixin.qq.com/sph/Abc" {
++		t.Fatalf("got %q, %v", url, err)
++	}
++	if _, err := parse_share_url([]byte(`{"errCode":1011,"errMsg":"timeout"}`)); err == nil || err.Error() != "timeout" {
++		t.Fatalf("got %v", err)
++	}
++}
++
++func TestForwardedCardIsHandledOnce(t *testing.T) {
++	handler := NewFileHelperHandler()
++	ids := make(chan string, 4)
++	handler.SetFinderAutoDownloadCallback(func(id, _ string) error { ids <- id; return nil })
++	card := func(msg_id, to string) map[string]interface{} {
++		return map[string]interface{}{"MsgType": float64(49), "MsgId": msg_id, "ToUserName": to,
++			"Content": "&lt;msg&gt;&lt;finderFeed&gt;<br/>&lt;objectId&gt;14922772523523115026&lt;/objectId&gt;&lt;objectNonceId&gt;658_0&lt;/objectNonceId&gt;&lt;/finderFeed&gt;&lt;/msg&gt;"}
++	}
++	messages := []map[string]interface{}{card("a", "filehelper"), card("b", "@friend")}
++	handler.process_finder_messages(messages)
++	handler.process_finder_messages(messages)
++	time.Sleep(50 * time.Millisecond)
++	if len(ids) != 1 || <-ids != "14922772523523115026" {
++		t.Fatalf("expected exactly one reply, got %d more", len(ids))
++	}
++}
+diff --git a/internal/api/handler_im.go b/internal/api/handler_im.go
+index 366ee2e..85535ef 100644
+--- a/internal/api/handler_im.go
++++ b/internal/api/handler_im.go
+@@ -27,6 +27,8 @@ type FileHelperHandler struct {
+ 	mu                      sync.RWMutex
+ 	on_finder_auto_download FinderAutoDownloadCallback
+ 	on_sph_auto_download    SphAutoDownloadCallback
++	session_file            string
++	seen                    map[string]bool
+ }
+ 
+ // NewFileHelperHandler creates a new FileHelperHandler.
+@@ -66,6 +68,7 @@ func (h *FileHelperHandler) GetClient() *filehelper.Client {
+ 
+ 	cfg := &filehelper.Config{
+ 		CallbackURL: viper.GetString("filehelper.callbackUrl"),
++		SessionFile: h.session_file,
+ 	}
+ 	logger := h.get_logger()
+ 	h.client = filehelper.NewClient(cfg, logger)
+@@ -241,6 +244,10 @@ func (h *FileHelperHandler) process_finder_messages(messages []map[string]interf
+ 		if !ok {
+ 			continue
+ 		}
++		msg_id, _ := msg["MsgId"].(string)
++		if msg["ToUserName"] != "filehelper" || !h.is_new(msg_id) {
++			continue
++		}
+ 
+ 		// Process app message (Channels / Finder)
+ 		if int(msg_type) == 49 {
+diff --git a/pkg/filehelper/filehelper.go b/pkg/filehelper/filehelper.go
+index 0122e85..665875e 100644
+--- a/pkg/filehelper/filehelper.go
++++ b/pkg/filehelper/filehelper.go
+@@ -20,6 +20,7 @@ import (
+ // Config holds file transfer helper configuration
+ type Config struct {
+ 	CallbackURL string // Message callback URL
++	SessionFile string // Where the login state is kept; empty disables it
+ }
+ 
+ // Client is the file transfer helper client
+@@ -142,7 +143,7 @@ func NewClient(cfg *Config, logger *zerolog.Logger) *Client {
+ 	if err != nil {
+ 		jar = nil // If creation fails, don't use cookie jar
+ 	}
+-	return &Client{
++	c := &Client{
+ 		cfg:    cfg,
+ 		logger: logger,
+ 		httpClient: &http.Client{
+@@ -155,6 +156,8 @@ func NewClient(cfg *Config, logger *zerolog.Logger) *Client {
+ 		msgCache:  make([]map[string]interface{}, 0),
+ 		stopChan:  make(chan struct{}),
+ 	}
++	c.loadSession()
++	return c
+ }
+ 
+ // GetQRCode gets the login QR code
+@@ -461,6 +464,7 @@ func (c *Client) completeLogin(redirectURI string) error {
+ 	c.mu.Unlock()
+ 
+ 	c.logger.Info().Str("uin", c.uin).Msg("Login successful")
++	c.saveSession()
+ 	return nil
+ }
+ 
+@@ -732,6 +736,7 @@ func (c *Client) webwxsync() (*SyncResponse, error) {
+ 		c.mu.Unlock()
+ 	}
+ 
++	c.saveSession()
+ 	return &data, nil
+ }
+ 
+diff --git a/pkg/filehelper/session.go b/pkg/filehelper/session.go
+new file mode 100644
+index 0000000..7d25abe
+--- /dev/null
++++ b/pkg/filehelper/session.go
+@@ -0,0 +1,59 @@
++package filehelper
++
++import (
++	"encoding/json"
++	"os"
++)
++
++// session is the login state kept on disk so a restart does not need a new scan.
++type session struct {
++	Skey       string                 `json:"skey"`
++	Sid        string                 `json:"sid"`
++	Uin        string                 `json:"uin"`
++	PassTicket string                 `json:"pass_ticket"`
++	UserName   string                 `json:"user_name"`
++	EntryHost  string                 `json:"entry_host"`
++	Cookies    string                 `json:"cookies"`
++	SyncKey    map[string]interface{} `json:"synckey"`
++}
++
++func (c *Client) loadSession() {
++	raw, err := os.ReadFile(c.cfg.SessionFile)
++	if err != nil {
++		return
++	}
++	var s session
++	if json.Unmarshal(raw, &s) != nil || s.Skey == "" {
++		return
++	}
++	c.skey, c.sid, c.uin, c.passTicket, c.userName = s.Skey, s.Sid, s.Uin, s.PassTicket, s.UserName
++	c.entryHost, c.cookiesRaw, c.synckey = s.EntryHost, s.Cookies, s.SyncKey
++	c.loggedIn = true
++	c.resolveHostsLocked()
++}
++
++func (c *Client) saveSession() {
++	if c.cfg.SessionFile == "" {
++		return
++	}
++	c.mu.RLock()
++	raw, err := json.Marshal(session{c.skey, c.sid, c.uin, c.passTicket, c.userName, c.entryHost, c.cookiesRaw, c.synckey})
++	c.mu.RUnlock()
++	if err == nil {
++		err = os.WriteFile(c.cfg.SessionFile, raw, 0o600)
++	}
++	if err != nil {
++		c.logger.Error().Err(err).Msg("Failed to save session")
++	}
++}
++
++// ClearSession forgets an expired login so that a new QR code can be requested.
++func (c *Client) ClearSession() {
++	c.mu.Lock()
++	c.loggedIn = false
++	c.uuid = ""
++	c.mu.Unlock()
++	if c.cfg.SessionFile != "" {
++		os.Remove(c.cfg.SessionFile)
++	}
++}
+diff --git a/pkg/filehelper/session_test.go b/pkg/filehelper/session_test.go
+new file mode 100644
+index 0000000..d454e20
+--- /dev/null
++++ b/pkg/filehelper/session_test.go
+@@ -0,0 +1,23 @@
++package filehelper
++
++import (
++	"path/filepath"
++	"testing"
++)
++
++func TestSessionSurvivesRestart(t *testing.T) {
++	cfg := &Config{SessionFile: filepath.Join(t.TempDir(), "session.json")}
++	first := NewClient(cfg, nil)
++	first.skey, first.uin, first.entryHost, first.loggedIn = "K", "42", "szfilehelper.weixin.qq.com", true
++	first.synckey = map[string]interface{}{"Count": 1, "List": []SyncKeyItem{{Key: 1, Val: 10}}}
++	first.saveSession()
++
++	second := NewClient(cfg, nil)
++	if !second.IsLoggedIn() || second.skey != "K" || second.loginHost != "login.wx2.qq.com" || formatSyncKey(second.synckey) != "1_10" {
++		t.Fatalf("session not restored: %+v", second.synckey)
++	}
++	second.ClearSession()
++	if NewClient(cfg, nil).IsLoggedIn() {
++		t.Fatal("expired session was restored")
++	}
++}
