@@ -864,8 +864,46 @@ index 0000000..d454e20
 +		t.Fatal("expired session was restored")
 +	}
 +}
+diff --git a/pkg/scraper/wxchannels/client.go b/pkg/scraper/wxchannels/client.go
+index 0e8d358..c70c932 100644
+--- a/pkg/scraper/wxchannels/client.go
++++ b/pkg/scraper/wxchannels/client.go
+@@ -448,7 +448,9 @@ func (c *Client) FetchChannelsFeedProfile(oid, uid, url, eid string) (json.RawMe
+ 	if err != nil {
+ 		return nil, err
+ 	}
+-	c.cache.Set(cache_key, resp, 60*time.Minute)
++	if succeeded(resp) {
++		c.cache.Set(cache_key, resp, 60*time.Minute)
++	}
+ 	return resp, nil
+ }
+ 
+@@ -522,7 +524,9 @@ func (c *Client) FetchChannelsFeedShareUrl(oid string) (json.RawMessage, error)
+ 	if err != nil {
+ 		return nil, err
+ 	}
+-	c.cache.Set(cache_key, resp, 60*time.Minute)
++	if succeeded(resp) {
++		c.cache.Set(cache_key, resp, 60*time.Minute)
++	}
+ 	return resp, nil
+ }
+ 
+@@ -530,3 +534,11 @@ func (c *Client) FetchChannelsFeedShareUrl(oid string) (json.RawMessage, error)
+ func (c *Client) ReloadChannels() (json.RawMessage, error) {
+ 	return c.RequestFrontend("key:channels:reload", nil, 5*time.Second)
+ }
++
++// succeeded keeps failures out of the cache, so that trying again can help.
++func succeeded(resp json.RawMessage) bool {
++	var result struct {
++		ErrCode int `json:"errCode"`
++	}
++	return json.Unmarshal(resp, &result) == nil && result.ErrCode == 0
++}
 diff --git a/pkg/scraper/wxchannels/interceptor.go b/pkg/scraper/wxchannels/interceptor.go
-index cffb946..fa43260 100644
+index cffb946..9551077 100644
 --- a/pkg/scraper/wxchannels/interceptor.go
 +++ b/pkg/scraper/wxchannels/interceptor.go
 @@ -105,7 +105,8 @@ func NewInterceptorPlugins(cfg InterceptorConfig, logger *zerolog.Logger) []*ech
@@ -878,3 +916,14 @@ index cffb946..fa43260 100644
  	plugin_1 := &echo.Plugin{
  		Match: "channels.weixin.qq.com",
  		OnRequest: func(ctx *echo.Context) {
+@@ -166,7 +167,9 @@ func NewInterceptorPlugins(cfg InterceptorConfig, logger *zerolog.Logger) []*ech
+ 					}
+ 				}
+ 			}
+-			if hostname == "channels.weixin.qq.com" && strings.Contains(resp_content_type, "text/html") {
++			// Preview pages have no Channels API. If they connected, they would be
++			// picked for requests they cannot answer.
++			if hostname == "channels.weixin.qq.com" && strings.Contains(resp_content_type, "text/html") && !strings.HasPrefix(pathname, "/finder-preview/") {
+ 				logger.Info().
+ 					Str("file", "pkg/scraper/wxchannels/interceptor.go").
+ 					Str("hostname", hostname).
