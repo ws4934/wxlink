@@ -4,7 +4,7 @@
 # --update：先试上游最新版；补丁打不上、测试或编译不过，就继续用原来的版本。
 set -euo pipefail
 cd "$(dirname "$0")"
-export GOPROXY="${GOPROXY:-https://goproxy.cn,direct}" MACOSX_DEPLOYMENT_TARGET=12.0
+export GOPROXY="${GOPROXY:-https://goproxy.cn,direct}" MACOSX_DEPLOYMENT_TARGET=13.0
 repo=https://github.com/ltaoo/wx_channels_download
 out="$PWD/build/wx_video_download"
 version="$(cat tool.version)"

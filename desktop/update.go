@@ -3,11 +3,15 @@ package main
 import (
 	"context"
 	_ "embed"
+	"errors"
+	"io/fs"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/wailsapp/wails/v3/pkg/updater"
@@ -56,10 +60,13 @@ func (u *Updates) Start(engine *updater.Updater, onReady func(version string)) e
 	u.ctx, u.cancel = context.WithCancel(context.Background())
 	go func() {
 		for u.ctx.Err() == nil {
-			u.Check()
+			wait := 6 * time.Hour
+			if u.Check() != nil {
+				wait = 10 * time.Minute // often just no network yet
+			}
 			select {
 			case <-u.ctx.Done():
-			case <-time.After(6 * time.Hour):
+			case <-time.After(wait):
 			}
 		}
 	}()
@@ -94,6 +101,10 @@ func (u *Updates) Check() error {
 	if err == nil && release != nil {
 		err = u.updater.DownloadAndInstall(u.ctx)
 	}
+	if err != nil {
+		log.Println(err)
+		err = explainUpdateError(err)
+	}
 	u.set(func() {
 		u.status = UpdateStatus{}
 		if err != nil {
@@ -108,8 +119,19 @@ func (u *Updates) Check() error {
 	return err
 }
 
+func explainUpdateError(err error) error {
+	if errors.Is(err, fs.ErrPermission) || errors.Is(err, syscall.EROFS) {
+		return errors.New("不能改动软件所在的文件夹，请把软件拖进「应用程序」再打开")
+	}
+	return errors.New("连不上 GitHub 或下载中断，10 分钟后会自动重试")
+}
+
 func (u *Updates) Restart() error {
-	u.set(func() { u.restarting = true })
+	again := false
+	u.set(func() { again, u.restarting = u.restarting, true })
+	if again {
+		return nil // a second click must not undo the first one
+	}
 	err := u.updater.Restart(u.ctx)
 	if err != nil {
 		u.set(func() { u.restarting = false })

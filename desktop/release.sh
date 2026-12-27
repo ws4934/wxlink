@@ -7,6 +7,8 @@ notes="${1:?用法：./release.sh \"更新说明\"}"
 version="$(plutil -extract CFBundleShortVersionString raw Info.plist)"
 [ -z "$(git status --porcelain)" ] || { echo "还有没提交的改动" >&2; exit 1; }
 
+security find-identity -p codesigning | grep -q '"wxlink"' || { echo "找不到 wxlink 签名证书" >&2; exit 1; }
+
 go test ./...
 ./build.sh
 zip=build/wxlink-darwin-arm64.zip

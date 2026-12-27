@@ -24,9 +24,12 @@ type wecomTestBed struct {
 	db   string
 	lid  int
 	sent []string
+
+	parsed int // requests to the third-party parser
 }
 
 func newWeComTestBed(t *testing.T, publicWorks bool, chats ...string) *wecomTestBed {
+	bed := &wecomTestBed{t: t, db: filepath.Join(t.TempDir(), "plain.db")}
 	tool := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case strings.HasSuffix(r.URL.Path, "/profile"):
@@ -34,6 +37,7 @@ func newWeComTestBed(t *testing.T, publicWorks bool, chats ...string) *wecomTest
 		case strings.HasSuffix(r.URL.Path, "/share_url"):
 			fmt.Fprint(w, `{"code":0,"data":{"errCode":0,"data":{"feedH5Url":"https://weixin.qq.com/sph/A"}}}`)
 		case publicWorks:
+			bed.parsed++
 			fmt.Fprint(w, `{"url":"https://cdn.example.com/a.mp4"}`)
 		default:
 			w.WriteHeader(http.StatusBadGateway)
@@ -41,12 +45,12 @@ func newWeComTestBed(t *testing.T, publicWorks bool, chats ...string) *wecomTest
 		}
 	}))
 	t.Cleanup(tool.Close)
-	bed := &wecomTestBed{t: t, db: filepath.Join(t.TempDir(), "plain.db")}
 	bed.WeComService = &WeComService{dir: t.TempDir(), toolURL: tool.URL, http: tool.Client(), send: func(_ context.Context, chat, text string) error {
 		bed.sent = append(bed.sent, chat+" "+text)
 		return nil
 	}}
 	bed.sql("CREATE TABLE MESSAGE(LID INTEGER, conv_id INTEGER, sender_id INTEGER, content_type INTEGER, send_time INTEGER, content BLOB); CREATE TABLE CONVERSATION(RID INTEGER, name TEXT, conversationtype INTEGER)")
+	bed.sql("INSERT INTO MESSAGE VALUES(0,10006,99,1,0,x'00')") // the user is 99
 	for i, name := range chats {
 		bed.sql(fmt.Sprintf("INSERT INTO CONVERSATION VALUES(%d,'%s',0)", i+1, name))
 	}
@@ -100,13 +104,36 @@ func TestWeComNeverAnswersOldCards(t *testing.T) {
 
 func TestWeComDoesNotGuessTheRecipient(t *testing.T) {
 	bed := newWeComTestBed(t, true, "王敏", "王敏", "赵工")
-	bed.sql("INSERT INTO MESSAGE VALUES(0,10006,99,1,0,x'00')") // the user is 99
 	bed.check()
 	bed.card(1, 7)
 	bed.card(3, 99)
 	bed.check()
 	if got := bed.state.Records; len(got) != 1 || !strings.Contains(got[0].Error, "同名") || got[0].Link == "" {
 		t.Fatalf("records: %+v", got)
+	}
+}
+
+func TestWeComRecognizesTheUser(t *testing.T) {
+	const self, other = 1688001, 1688002
+	bed := newWeComTestBed(t, true, "王敏", "赵工")
+	bed.sql("DELETE FROM MESSAGE")
+	bed.check()
+	bed.card(1, self) // could be anyone: nothing may be sent
+	bed.check()
+	if got := bed.state.Records; len(got) != 1 || !strings.Contains(got[0].Error, "认不出") {
+		t.Fatalf("records: %+v", got)
+	}
+	bed.card(2, self) // the only one writing in two single chats
+	bed.card(1, other)
+	bed.check("王敏 视频链接：https://weixin.qq.com/sph/A")
+	bed.sql("DELETE FROM MESSAGE WHERE conv_id=2")
+	bed.card(1, self)
+	bed.check() // remembered
+	if raw, _ := os.ReadFile(bed.stateFile()); !strings.Contains(string(raw), `"profile": 1688001`) {
+		t.Fatalf("not saved: %s", raw)
+	}
+	if bed.parsed != 0 {
+		t.Fatal("short links were sent to the third-party parser")
 	}
 }
 
@@ -131,7 +158,7 @@ func TestWeComSendsNothingAfterTurningOff(t *testing.T) {
 	bed := newWeComTestBed(t, true, "王敏")
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	bed.answer(ctx, wecomCard{EID: "export/abc"}, "王敏", false)
+	bed.answer(ctx, wecomCard{EID: "export/abc"}, "王敏", nil)
 	if len(bed.sent) != 0 || len(bed.state.Records) != 0 {
 		t.Fatal("answered after listening was turned off:", bed.sent, bed.state.Records)
 	}

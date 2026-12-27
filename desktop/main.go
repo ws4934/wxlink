@@ -109,7 +109,7 @@ func main() {
 	app.SystemTray.New().SetTemplateIcon(trayIcon).SetMenu(menu)
 
 	if err := updates.Start(app.Updater, func(version string) {
-		application.InvokeSync(func() { update.SetLabel("重新启动，更新到 " + version).SetHidden(false) })
+		application.InvokeAsync(func() { update.SetLabel("重新启动，更新到 " + version).SetHidden(false) })
 	}); err != nil {
 		log.Println(err)
 	}

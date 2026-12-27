@@ -364,6 +364,8 @@ async function refresh() {
   if (loginId) renderLogin();
 }
 refresh();
-setInterval(() => refresh().catch(() => {}), 1500);
+// 窗口收进菜单栏后不刷新，重新打开时立即补上
+setInterval(() => document.hidden || refresh().catch(() => {}), 1500);
+document.addEventListener('visibilitychange', () => document.hidden || refresh().catch(() => {}));
 // 证书和代理可能在软件外面被改，隔一会儿查一次
-setInterval(() => refreshNetwork().catch(() => {}), 10000);
+setInterval(() => document.hidden || refreshNetwork().catch(() => {}), 10000);

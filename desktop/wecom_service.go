@@ -37,15 +37,16 @@ type WeComRecord struct {
 	Nickname string `json:"nickname"`
 	EID      string `json:"eid,omitempty"`
 	Link     string `json:"link"`
-	Video    string `json:"video,omitempty"` // local playable direct link (tool /play)
+	Video    string `json:"video,omitempty"` // public direct link
 	Error    string `json:"error"`
 	Status   string `json:"status"` // replied | recorded | error
 }
 
 type wecomStateFile struct {
-	Enabled bool          `json:"enabled"`
-	DryRun  bool          `json:"dry_run"`
-	Records []WeComRecord `json:"records"`
+	Enabled bool             `json:"enabled"`
+	DryRun  bool             `json:"dry_run"`
+	Records []WeComRecord    `json:"records"`
+	Self    map[string]int64 `json:"self,omitempty"` // the user's own ID per profile
 }
 
 type WeComStatus struct {
@@ -111,6 +112,9 @@ func (s *WeComService) snapshotFile() string {
 }
 
 func (s *WeComService) logEvent(format string, args ...any) {
+	if info, err := os.Stat(s.logFile()); err == nil && info.Size() > 1<<20 {
+		os.Rename(s.logFile(), s.logFile()+".old")
+	}
 	line := time.Now().Format("2006-01-02 15:04:05") + " " + fmt.Sprintf(format, args...) + "\n"
 	if f, err := os.OpenFile(s.logFile(), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); err == nil {
 		f.WriteString(line)
@@ -393,8 +397,12 @@ func (s *WeComService) reportTick(err error) {
 
 func (s *WeComService) loop(ctx context.Context) {
 	s.baseline, s.hasStamp = "", false
-	for wecomSleep(ctx, 500*time.Millisecond) {
+	pause := 500 * time.Millisecond
+	for wecomSleep(ctx, pause) {
+		started := time.Now()
 		err := s.tick(ctx)
+		// A huge database takes longer to read; do not do it all the time.
+		pause = min(max(500*time.Millisecond, 4*time.Since(started)), 5*time.Second)
 		if ctx.Err() == nil {
 			s.reportTick(err)
 		}
@@ -495,9 +503,15 @@ func wecomQueryNumber(dbPath, query string) (int64, error) {
 	return strconv.ParseInt(rows[0].Value, 10, 64)
 }
 
-// wecomQuerySelfUID finds the user: the one writing to the file helper.
+// wecomQuerySelfUID finds the user: the one writing to the file helper, or the
+// only one with messages in several single chats. It returns 0 when neither is
+// known yet. Small IDs belong to WeCom itself.
 func wecomQuerySelfUID(dbPath string) (int64, error) {
-	return wecomQueryNumber(dbPath, "SELECT CAST(sender_id AS TEXT) AS value FROM MESSAGE WHERE conv_id=10006 AND sender_id NOT IN (0,10006) GROUP BY sender_id ORDER BY COUNT(*) DESC LIMIT 1")
+	uid, err := wecomQueryNumber(dbPath, "SELECT CAST(sender_id AS TEXT) AS value FROM MESSAGE WHERE conv_id=10006 AND sender_id NOT IN (0,10006) GROUP BY sender_id ORDER BY COUNT(*) DESC LIMIT 1")
+	if err != nil || uid != 0 {
+		return uid, err
+	}
+	return wecomQueryNumber(dbPath, "SELECT CAST(MAX(id) AS TEXT) AS value FROM (SELECT sender_id AS id FROM MESSAGE JOIN CONVERSATION ON RID=conv_id WHERE conversationtype=0 AND sender_id NOT BETWEEN 0 AND 100000 GROUP BY sender_id HAVING COUNT(DISTINCT conv_id)>1) HAVING COUNT(*)=1")
 }
 
 func wecomQueryMaxLID(dbPath string) (int64, error) {
@@ -651,6 +665,10 @@ func (s *WeComService) autoScan() {
 // for an account only notes where its messages end: older cards must never be
 // answered.
 func (s *WeComService) handleNew(ctx context.Context, profile, snapshot string) error {
+	selfUID, err := s.selfUID(profile, snapshot)
+	if err != nil {
+		return err
+	}
 	if s.baseline != profile {
 		lid, err := wecomQueryMaxLID(snapshot)
 		if err != nil {
@@ -664,10 +682,6 @@ func (s *WeComService) handleNew(ctx context.Context, profile, snapshot string) 
 		return err
 	}
 	convs, err := wecomQueryConversations(snapshot)
-	if err != nil {
-		return err
-	}
-	selfUID, err := wecomQuerySelfUID(snapshot)
 	if err != nil {
 		return err
 	}
@@ -689,18 +703,48 @@ func (s *WeComService) handleNew(ctx context.Context, profile, snapshot string) 
 		}
 		if card, ok := wecomParseCard(m.Content); ok {
 			s.logEvent("card lid=%d chat=%s eid=%s", m.LID, conv.Name, card.EID)
-			s.answer(ctx, card, conv.Name, sameName[conv.Name] > 1)
+			var doubt error
+			if selfUID == 0 {
+				doubt = errors.New("还认不出哪些消息是你自己发的，没有自动回复。给企业微信的「文件传输助手」发一条消息就好")
+			} else if sameName[conv.Name] > 1 {
+				doubt = errors.New("有同名的会话，分不清该回给谁，没有自动回复")
+			}
+			s.answer(ctx, card, conv.Name, doubt)
 		}
 	}
 	return nil
+}
+
+// selfUID remembers the user's ID, so it stays known when messages are deleted.
+func (s *WeComService) selfUID(profile, snapshot string) (int64, error) {
+	name := filepath.Base(profile)
+	s.mu.Lock()
+	uid := s.state.Self[name]
+	s.mu.Unlock()
+	if uid != 0 {
+		return uid, nil
+	}
+	uid, err := wecomQuerySelfUID(snapshot)
+	if err != nil || uid == 0 {
+		return 0, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.state.Self == nil {
+		s.state.Self = map[string]int64{}
+	}
+	s.state.Self[name] = uid
+	s.saveStateLocked()
+	return uid, nil
 }
 
 // File helper, mail, drive and news.
 var wecomSystemChats = map[int64]bool{10006: true, 10004: true, 10031: true, 10120: true}
 
 // answer turns a card into a link, replies in the chat and records the result.
-// Nothing is sent or recorded once ctx has ended.
-func (s *WeComService) answer(ctx context.Context, card wecomCard, chat string, ambiguous bool) {
+// With a doubt about the card it is only recorded. Nothing is sent or recorded
+// once ctx has ended.
+func (s *WeComService) answer(ctx context.Context, card wecomCard, chat string, doubt error) {
 	record := WeComRecord{Time: time.Now().UnixMilli(), Chat: chat, Title: strings.TrimPrefix(card.Title, "[视频号]"), Nickname: card.Nickname, EID: card.EID}
 	finish := func(status string, err error) {
 		record.Status = status
@@ -726,13 +770,6 @@ func (s *WeComService) answer(ctx context.Context, card wecomCard, chat string, 
 		return
 	}
 	record.Link = link
-	// Same source as the "公网直链" setting for WeChat replies.
-	video, videoErr := s.fetchPublicURL(ctx, link)
-	record.Video = video
-	if ctx.Err() != nil {
-		return
-	}
-
 	s.mu.Lock()
 	dryRun := s.state.DryRun
 	s.mu.Unlock()
@@ -740,17 +777,18 @@ func (s *WeComService) answer(ctx context.Context, card wecomCard, chat string, 
 		finish("recorded", nil)
 		return
 	}
-	if ambiguous {
-		finish("error", errors.New("有同名的会话，分不清该回给谁，没有自动回复"))
+	if doubt != nil {
+		finish("error", doubt)
 		return
 	}
 	text := link
 	var note error
 	if s.replyMode() == "public" {
-		if videoErr == nil {
-			text = video
+		// Same source as the "公网直链" setting for WeChat replies.
+		if video, err := s.fetchPublicURL(ctx, link); err == nil {
+			text, record.Video = video, video
 		} else {
-			s.logEvent("public link failed: %v", videoErr)
+			s.logEvent("public link failed: %v", err)
 			note = errors.New("没拿到公网直链，已改发短链")
 		}
 	}
