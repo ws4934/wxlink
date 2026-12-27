@@ -1,7 +1,16 @@
 diff --git a/internal/api/client.go b/internal/api/client.go
-index 591386a..b58eedf 100644
+index 591386a..bf6d0f5 100644
 --- a/internal/api/client.go
 +++ b/internal/api/client.go
+@@ -68,7 +68,7 @@ func NewAPIClient(
+ 	engine := gin.New()
+ 	engine.Use(
+ 		gin.LoggerWithConfig(gin.LoggerConfig{
+-			SkipPaths: []string{"/report", "/api/status"},
++			SkipPaths: []string{"/report", "/api/status", "/api/reply", "/api/channels/status", "/api/proxy/status"},
+ 		}),
+ 		gin.Recovery(),
+ 	)
 @@ -79,6 +79,7 @@ func NewAPIClient(
  		db:                          db,
  		logger:                      &logger,

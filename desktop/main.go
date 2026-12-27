@@ -56,6 +56,7 @@ func main() {
 		Assets: application.AssetOptions{Handler: newHandler(tool, toolURL, System{
 			Copy:       func(text string) bool { return app.Clipboard.SetText(text) },
 			OpenWeChat: func() error { return exec.Command("open", "-a", "WeChat").Run() },
+			OpenFolder: func() error { return exec.Command("open", dir).Run() },
 			Autostart: func() bool {
 				on, _ := app.Autostart.IsEnabled()
 				return on

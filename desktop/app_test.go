@@ -64,6 +64,55 @@ func TestCrashIsReportedAndProxyRestored(t *testing.T) {
 	}
 }
 
+func TestLogIsReadable(t *testing.T) {
+	tool, _ := fakeTool(t, obedient)
+	os.WriteFile(filepath.Join(tool.dir, "tool.log"), []byte("\x1b[32mstarted\x1b[0m\n[GIN] 2026 | GET /x\n\nfailed: port in use\n"), 0o600)
+	if got := tool.Log(); got != "started\nfailed: port in use" {
+		t.Fatalf("got %q", got)
+	}
+}
+
+func TestCertificateSwitch(t *testing.T) {
+	var calls []string
+	failing := ""
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		calls = append(calls, strings.TrimPrefix(r.URL.Path, "/api/proxy/")+" "+string(body))
+		if failing != "" && strings.HasSuffix(r.URL.Path, failing) {
+			io.WriteString(w, `{"code":500,"msg":"User canceled"}`)
+			return
+		}
+		io.WriteString(w, `{"code":0}`)
+	}))
+	defer api.Close()
+	run := func(action func(string) error, fail string) (string, error) {
+		calls, failing = nil, fail
+		err := action(api.URL)
+		return strings.Join(calls, "|"), err
+	}
+	const back = `config {"values":{"cert.file":"","cert.key":"","cert.name":"Echo"}`
+
+	got, err := run(useOwnCertificate, "")
+	if want := `certificate/generate {"name":"wx_channels_download"}|certificate/install null|restart null`; err != nil || got != want {
+		t.Fatalf("%v\n got %s\nwant %s", err, got, want)
+	}
+	// Cancelling the password dialog must leave the previous certificate in use.
+	got, err = run(useOwnCertificate, "install")
+	if err == nil || !strings.Contains(err.Error(), "继续使用原来的") || !strings.HasSuffix(got, back+"}") {
+		t.Fatalf("%v: %s", err, got)
+	}
+	got, err = run(dropOwnCertificate, "")
+	if err != nil || !strings.HasPrefix(got, `certificate/uninstall_by_name {"name":"wx_channels_download"}|config `) || !strings.Contains(got, `"restart":true`) {
+		t.Fatalf("%v: %s", err, got)
+	}
+	if strings.Contains(got, "mitmproxy") {
+		t.Fatal("other certificates must not be touched")
+	}
+	if got, err = run(dropOwnCertificate, "uninstall_by_name"); err == nil || strings.Contains(got, "config") {
+		t.Fatalf("certificate still installed but no longer used: %s", got)
+	}
+}
+
 func fakeAPI(reply string) *httptest.Server {
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
@@ -71,6 +120,8 @@ func fakeAPI(reply string) *httptest.Server {
 			io.WriteString(w, `{"data":{"available":false}}`)
 		case r.URL.Path == "/api/reply":
 			io.WriteString(w, reply)
+		case r.URL.Path == "/api/proxy/status":
+			io.WriteString(w, `{"code":0,"data":{"certificate":{"name":"mitmproxy","source":"mitmproxy","trusted":true,"detail":{"not_after":"2036-07-24T09:43:54Z"}},"system_proxy":{"enabled":true,"matched":true,"current":{"device":"Wi-Fi","hostname":"127.0.0.1","port":"2023"}}}}`)
 		case strings.HasSuffix(r.URL.Path, "/login"):
 			io.WriteString(w, `{"id":"new"}`)
 		case r.URL.Path == "/api/reply/public_url":

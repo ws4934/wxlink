@@ -3,6 +3,7 @@ package main
 import (
 	"embed"
 	"encoding/json"
+	"io"
 	"io/fs"
 	"net/http"
 	"net/http/httputil"
@@ -17,6 +18,7 @@ var ui embed.FS
 type System struct {
 	Copy         func(text string) bool
 	OpenWeChat   func() error
+	OpenFolder   func() error
 	Autostart    func() bool
 	SetAutostart func(on bool) error
 }
@@ -62,6 +64,13 @@ func newHandler(tool *Tool, toolURL string, system System) http.Handler {
 	}))
 	mux.HandleFunc("PUT /app/autostart", toggle(system.SetAutostart))
 	mux.HandleFunc("POST /app/wechat", func(w http.ResponseWriter, _ *http.Request) { finish(w, system.OpenWeChat()) })
+	mux.HandleFunc("POST /app/certificate/own", func(w http.ResponseWriter, _ *http.Request) { finish(w, useOwnCertificate(toolURL)) })
+	mux.HandleFunc("DELETE /app/certificate/own", func(w http.ResponseWriter, _ *http.Request) { finish(w, dropOwnCertificate(toolURL)) })
+	mux.HandleFunc("GET /app/log", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		io.WriteString(w, tool.Log())
+	})
+	mux.HandleFunc("POST /app/folder", func(w http.ResponseWriter, _ *http.Request) { finish(w, system.OpenFolder()) })
 	mux.HandleFunc("POST /app/copy", func(w http.ResponseWriter, r *http.Request) {
 		var text string
 		if json.NewDecoder(r.Body).Decode(&text) != nil || !system.Copy(text) {

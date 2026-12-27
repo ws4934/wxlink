@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -115,4 +116,30 @@ func disableOwnProxy() {
 			}
 		}
 	}
+}
+
+var (
+	ansi    = regexp.MustCompile(`\x1b\[[0-9;]*m`)
+	request = regexp.MustCompile(`^\[GIN\]`)
+)
+
+// Log returns the recent output of the tool without colors and request noise.
+func (t *Tool) Log() string {
+	raw, err := os.ReadFile(filepath.Join(t.dir, "tool.log"))
+	if err != nil {
+		return ""
+	}
+	if len(raw) > 1<<20 {
+		raw = raw[len(raw)-1<<20:]
+	}
+	var lines []string
+	for _, line := range strings.Split(ansi.ReplaceAllString(string(raw), ""), "\n") {
+		if line = strings.TrimSpace(line); line != "" && !request.MatchString(line) {
+			lines = append(lines, line)
+		}
+	}
+	if len(lines) > 300 {
+		lines = lines[len(lines)-300:]
+	}
+	return strings.Join(lines, "\n")
 }

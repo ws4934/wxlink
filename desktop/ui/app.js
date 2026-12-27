@@ -5,7 +5,10 @@ async function request(method, path, body) {
   const response = await fetch(path, { method, body: body === undefined ? undefined : JSON.stringify(body) });
   const text = await response.text();
   if (!response.ok) throw new Error(text ? (text.startsWith('{') ? JSON.parse(text).error : text.trim()) : '操作失败，请重试');
-  return text ? JSON.parse(text) : undefined;
+  if (!text) return undefined;
+  const data = JSON.parse(text);
+  if (data.code) throw new Error(data.msg); // 转换工具出错时也返回 200
+  return data;
 }
 
 let toastTimer;
@@ -117,7 +120,86 @@ function renderRecords(records) {
   $('records').replaceChildren(...records.map(createRecord));
 }
 
+/* 设置 */
+function showSettings(on) {
+  $('settings').hidden = !on;
+  $('history').hidden = on;
+  $('settings-open').setAttribute('aria-pressed', on);
+  if (on) refreshNetwork().catch((error) => toast(error.message));
+}
+$('settings-open').onclick = () => showSettings($('settings').hidden);
+$('settings-close').onclick = () => showSettings(false);
+
+const CERTIFICATES = {
+  mitmproxy: ['mitmproxy 证书', '和你电脑上的 mitmproxy 共用一张，已经在用就不用管'],
+  sunny_net: ['工具自带证书', '所有人都是同一张，私钥是公开的，建议换成专属证书'],
+  generated: ['本机专属证书', '只有这台电脑有，最安全'],
+  configured: ['自定义证书', '在配置文件里指定的'],
+};
+function badge(element, good, text) {
+  element.textContent = text;
+  element.className = `badge ${good ? 'good' : 'bad'}`;
+}
+async function refreshNetwork() {
+  $('certificate').hidden = $('proxy').hidden = !ready;
+  if (!ready) return;
+  const { certificate, system_proxy: proxy } = (await request('GET', '/api/proxy/status')).data;
+  const [name, note] = CERTIFICATES[certificate.source] ?? [certificate.name, ''];
+  const expiry = new Date(certificate.detail.not_after);
+  $('cert-name').textContent = name;
+  $('cert-note').textContent = `${note}。${expiry.getFullYear()} 年 ${expiry.getMonth() + 1} 月到期`;
+  badge($('cert-state'), certificate.trusted, certificate.trusted ? '已信任' : '未信任');
+  $('cert-trust').hidden = certificate.trusted;
+  $('cert-own').hidden = certificate.source === 'generated';
+  $('cert-drop').hidden = certificate.source !== 'generated';
+
+  const { current, matched, enabled } = proxy;
+  badge($('proxy-state'), matched, matched ? '已接管' : '未接管');
+  $('proxy-note').textContent = matched
+    ? `${current.device} · ${current.hostname}:${current.port}`
+    : enabled && current ? `被其他软件改成了 ${current.hostname}:${current.port}，现在换不了链接` : '系统代理是关闭的，现在换不了链接';
+  $('proxy-take').hidden = matched;
+}
+// 操作期间按钮不可点，结束后重新读取状态
+const network = (run) =>
+  act(async (event) => {
+    event.currentTarget.disabled = true;
+    try {
+      await run();
+    } finally {
+      event.target.disabled = false;
+      await refreshNetwork();
+    }
+  });
+$('cert-trust').onclick = network(() => request('POST', '/api/proxy/certificate/install'));
+$('cert-own').onclick = network(async () => {
+  toast('请在弹出的窗口里输入 Mac 密码');
+  await request('POST', '/app/certificate/own');
+  toast('已换成专属证书，请重新打开视频号页面');
+});
+$('cert-drop').onclick = network(async () => {
+  await request('DELETE', '/app/certificate/own');
+  toast('已卸载，请重新打开视频号页面');
+});
+$('proxy-take').onclick = network(() => request('POST', '/api/proxy/system/enable'));
+
+const readLog = async () => (await (await fetch('/app/log')).text()) || '还没有日志';
+$('log-show').onclick = act(async () => {
+  const show = $('log').hidden;
+  if (show) $('log').textContent = await readLog();
+  $('log').hidden = !show;
+  $('log-show').textContent = show ? '收起' : '查看';
+  $('log-show').setAttribute('aria-expanded', show);
+  $('log').scrollTop = $('log').scrollHeight;
+});
+$('log-copy').onclick = act(async () => {
+  await request('POST', '/app/copy', await readLog());
+  toast('已复制日志');
+});
+$('folder').onclick = act(() => request('POST', '/app/folder'));
+
 /* 状态 */
+let ready = false;
 $('power').onchange = act(async () => {
   $('power').disabled = true;
   await request('PUT', '/app/running', $('power').checked).finally(() => ($('power').disabled = false));
@@ -129,7 +211,11 @@ $('clear').onclick = act(() => request('DELETE', '/api/reply/records'));
 
 async function refresh() {
   const state = await request('GET', '/app/state');
-  const { ready, running, reply } = state;
+  const { running, reply } = state;
+  if (ready !== state.ready) {
+    ready = state.ready;
+    if (!$('settings').hidden) refreshNetwork().catch(() => {});
+  }
   if (!$('power').disabled) $('power').checked = running;
   $('power-label').textContent = !running ? '已停止' : ready ? '运行中' : '正在启动…';
   $('power-note').textContent = !running ? state.error || '网络设置已还原' : ready ? '转发视频就会自动回复' : '';

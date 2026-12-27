@@ -9,7 +9,7 @@ if [ ! -x build/wx_video_download ]; then
   src="$(mktemp -d)"
   trap 'rm -rf "$src"' EXIT
   git clone -q --depth 1 --branch v261123 https://github.com/ltaoo/wx_channels_download "$src"
-  git -C "$src" apply "$PWD/../container/filehelper-reply.patch"
+  git -C "$src" apply "$PWD/tool.patch"
   GOFLAGS=-mod=mod CGO_ENABLED=1 bash "$src/build/build-go.sh" -trimpath \
     -tags "embed_inject,sqlite_only,embed_frontend_inject" -ldflags "-s -w -X main.Mode=release" -o "$PWD/build/wx_video_download"
 fi

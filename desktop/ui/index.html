@@ -27,23 +27,72 @@
         </div>
       </section>
 
-      <section class="settings">
-        <h2>回复内容</h2>
-        <fieldset id="reply">
-          <legend>回复内容</legend>
-          <label><input type="radio" name="reply" value="short" /><span>短链</span></label>
-          <label title="由第三方网站解析，链接会过期"><input type="radio" name="reply" value="public" /><span>公网直链</span></label>
-        </fieldset>
-        <label class="row"><span id="autostart-label">开机启动</span><input id="autostart" type="checkbox" role="switch" aria-labelledby="autostart-label" /></label>
-      </section>
+      <button id="settings-open" class="button wide" type="button" aria-pressed="false">设置</button>
     </aside>
 
-    <main>
+    <main id="history">
       <header><h1>最近转发</h1><button id="clear" class="quiet" type="button">清空</button></header>
       <ol id="records"></ol>
       <div id="empty">
         <p class="desc">还没有转发记录</p>
         <p class="meta">先在左边添加账号，用手机微信扫码。然后用那个微信把视频号视频转发给「文件传输助手」，它会直接在聊天里回复链接。</p>
+      </div>
+    </main>
+
+    <main id="settings" hidden>
+      <header><h1>设置</h1><button id="settings-close" class="quiet" type="button">返回</button></header>
+      <div class="groups">
+        <section>
+          <h2>回复</h2>
+          <div class="item">
+            <div><strong>回复内容</strong><small>公网直链由第三方网站解析，可以直接下载，但会过期</small></div>
+            <fieldset id="reply">
+              <legend>回复内容</legend>
+              <label><input type="radio" name="reply" value="short" /><span>短链</span></label>
+              <label><input type="radio" name="reply" value="public" /><span>公网直链</span></label>
+            </fieldset>
+          </div>
+          <label class="item">
+            <div><strong id="autostart-label">开机启动</strong><small>登录 Mac 后自动在后台运行</small></div>
+            <input id="autostart" type="checkbox" role="switch" aria-labelledby="autostart-label" />
+          </label>
+        </section>
+
+        <section id="certificate" hidden>
+          <h2>证书</h2>
+          <div class="item">
+            <div><strong><span id="cert-name"></span><span id="cert-state" class="badge"></span></strong><small id="cert-note"></small></div>
+            <div class="actions">
+              <button id="cert-trust" class="button" type="button">信任证书</button>
+              <button id="cert-own" class="button" type="button">换成专属证书</button>
+              <button id="cert-drop" class="button" type="button">卸载</button>
+            </div>
+          </div>
+          <p class="hint">微信的视频号页面要经过这张证书，软件才能换到链接。只用于视频号相关的两个域名。</p>
+        </section>
+
+        <section id="proxy" hidden>
+          <h2>网络代理</h2>
+          <div class="item">
+            <div><strong><span>系统代理</span><span id="proxy-state" class="badge"></span></strong><small id="proxy-note"></small></div>
+            <div class="actions"><button id="proxy-take" class="button" type="button">重新接管</button></div>
+          </div>
+          <p class="hint">关闭左上角的开关或退出软件时，会自动还原网络设置。</p>
+        </section>
+
+        <section>
+          <h2>排查问题</h2>
+          <div class="item">
+            <div><strong>运行日志</strong><small>出错时把日志复制出来，方便查原因</small></div>
+            <div class="actions">
+              <button id="log-show" class="button" type="button" aria-expanded="false">查看</button>
+              <button id="log-copy" class="button" type="button">复制</button>
+              <button id="folder" class="button" type="button">打开数据文件夹</button>
+            </div>
+          </div>
+          <pre id="log" tabindex="0" hidden></pre>
+        </section>
+        <p class="hint">1.1.0，转换部分基于 wx_channels_download v261123。按原作者的许可，不能收费分发。</p>
       </div>
     </main>
 
