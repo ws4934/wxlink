@@ -1,8 +1,16 @@
 diff --git a/internal/api/client.go b/internal/api/client.go
-index 591386a..bf6d0f5 100644
+index 591386a..e7b2637 100644
 --- a/internal/api/client.go
 +++ b/internal/api/client.go
-@@ -68,7 +68,7 @@ func NewAPIClient(
+@@ -14,6 +14,7 @@ import (
+ 	"wx_channel/internal/services"
+ 	"wx_channel/internal/webassets"
+ 	"wx_channel/pkg/clawreq"
++	"wx_channel/pkg/scraper/wxchannels"
+ )
+ 
+ type APIClient struct {
+@@ -68,7 +69,7 @@ func NewAPIClient(
  	engine := gin.New()
  	engine.Use(
  		gin.LoggerWithConfig(gin.LoggerConfig{
@@ -11,7 +19,7 @@ index 591386a..bf6d0f5 100644
  		}),
  		gin.Recovery(),
  	)
-@@ -79,6 +79,7 @@ func NewAPIClient(
+@@ -79,6 +80,7 @@ func NewAPIClient(
  		db:                          db,
  		logger:                      &logger,
  		static_assets:               static_assets,
@@ -19,22 +27,23 @@ index 591386a..bf6d0f5 100644
  		download_task_broadcaster:   download_task_broadcaster,
  		event_publisher:             event_publisher,
  		runtime_status_service:      runtime_status_service,
-@@ -101,6 +102,9 @@ func NewAPIClient(
+@@ -101,6 +103,10 @@ func NewAPIClient(
  	// api_client.file_helper.SetSphAutoDownloadCallback(api_client.auto_download_sph_video)
  
  	api_client.SetupRoutes()
 +	reply := new_reply_service(cfg.WorkDir, &logger)
 +	reply.routes(engine)
 +	reply.start()
++	wxchannels.OnPreviewFeed = reply.captured
  	// api_client.http_handler = api_client.build_http_handler()
  	return api_client
  }
 diff --git a/internal/api/filehelper_reply.go b/internal/api/filehelper_reply.go
 new file mode 100644
-index 0000000..cbe9e0b
+index 0000000..ef88b4a
 --- /dev/null
 +++ b/internal/api/filehelper_reply.go
-@@ -0,0 +1,420 @@
+@@ -0,0 +1,490 @@
 +package api
 +
 +import (
@@ -56,12 +65,14 @@ index 0000000..cbe9e0b
 +
 +	"wx_channel/internal/adapter"
 +	"wx_channel/pkg/filehelper"
++	"wx_channel/pkg/scraper/wxchannels"
 +)
 +
 +const (
 +	reply_max_records = 200
 +	reply_login_limit = 10 * time.Minute
 +	reply_resume_age  = 30 * time.Minute
++	reply_wecom       = "企业微信"
 +	reply_parser_url  = "https://sph.allconning.com/api/fetch_video_profile"
 +)
 +
@@ -78,6 +89,7 @@ index 0000000..cbe9e0b
 +	accounts map[string]*reply_account
 +	state    reply_state
 +	fetch    func(object_id string) (string, error)
++	resolve  func(export_id string) (string, error)
 +	public   func(share_url string) (string, error)
 +	patience time.Duration // how long to wait for the Channels page
 +}
@@ -107,13 +119,14 @@ index 0000000..cbe9e0b
 +	Desc      string `json:"desc"`
 +	Cover     string `json:"cover"`
 +	Link      string `json:"link"`
++	Video     string `json:"video"` // direct link, only known for videos opened in WeCom
 +	Error     string `json:"error"`
 +}
 +
 +func new_reply_service(dir string, logger *zerolog.Logger) *reply_service {
 +	s := &reply_service{
 +		dir: dir, logger: logger, accounts: map[string]*reply_account{},
-+		state: reply_state{Reply: "short"}, fetch: fetch_share_url, public: fetch_public_url, patience: 20 * time.Second,
++		state: reply_state{Reply: "short"}, fetch: fetch_share_url, resolve: fetch_object_id, public: fetch_public_url, patience: 20 * time.Second,
 +	}
 +	if raw, err := os.ReadFile(s.state_file()); err == nil {
 +		if err := json.Unmarshal(raw, &s.state); err != nil {
@@ -274,11 +287,7 @@ index 0000000..cbe9e0b
 +}
 +
 +func (s *reply_service) answer(record reply_record, send func(string) error) {
-+	link, err := s.fetch(record.ObjectID)
-+	for deadline := time.Now().Add(s.patience); errors.Is(err, err_not_ready) && time.Now().Before(deadline); {
-+		time.Sleep(time.Second)
-+		link, err = s.fetch(record.ObjectID)
-+	}
++	link, err := s.when_ready(func() (string, error) { return s.fetch(record.ObjectID) })
 +	s.mu.Lock()
 +	kind := s.state.Reply
 +	s.mu.Unlock()
@@ -296,6 +305,43 @@ index 0000000..cbe9e0b
 +		failure = "没能回复到聊天：" + err.Error()
 +	}
 +	s.finish(record, link, failure)
++}
++
++// when_ready retries while the Channels page is still connecting.
++func (s *reply_service) when_ready(get func() (string, error)) (string, error) {
++	value, err := get()
++	for deadline := time.Now().Add(s.patience); errors.Is(err, err_not_ready) && time.Now().Before(deadline); {
++		time.Sleep(time.Second)
++		value, err = get()
++	}
++	return value, err
++}
++
++// captured records a video that was opened in WeCom.
++func (s *reply_service) captured(feed wxchannels.PreviewFeed) {
++	record := reply_record{MsgID: feed.ExportID, AccountID: "wecom", Account: reply_wecom, Time: time.Now().UnixMilli(),
++		Nickname: feed.Nickname, Desc: feed.Desc, Cover: feed.Cover, Video: feed.VideoURL}
++	var err error
++	record.ObjectID, err = s.when_ready(func() (string, error) { return s.resolve(feed.ExportID) })
++	if err == nil {
++		record.Link, err = s.fetch(record.ObjectID)
++	}
++	if err != nil {
++		record.Error = err.Error()
++	}
++	s.update(func(state *reply_state) {
++		// Opening or refreshing the same video again replaces the earlier entry.
++		records := []reply_record{record}
++		for _, old := range state.Records {
++			if old.AccountID != record.AccountID || old.ObjectID != record.ObjectID || record.ObjectID == "" {
++				records = append(records, old)
++			}
++		}
++		if len(records) > reply_max_records {
++			records = records[:reply_max_records]
++		}
++		state.Records = records
++	})
 +}
 +
 +func (s *reply_service) finish(record reply_record, link, failure string) {
@@ -394,6 +440,42 @@ index 0000000..cbe9e0b
 +	})
 +}
 +
++// fetch_object_id turns the temporary export ID of a page into the video's own ID.
++func fetch_object_id(export_id string) (string, error) {
++	channels, ok := adapter.Get("wxchannels").(interface {
++		FetchChannelsFeedProfile(oid, nid, request_url, eid string) (json.RawMessage, error)
++	})
++	if !ok {
++		return "", errors.New("视频号模块没有启用")
++	}
++	raw, err := channels.FetchChannelsFeedProfile("", "", "", export_id)
++	if err != nil {
++		return "", channels_error(err)
++	}
++	var result struct {
++		ErrMsg string `json:"errMsg"`
++		Data   struct {
++			Object struct {
++				ID string `json:"id"`
++			} `json:"object"`
++		} `json:"data"`
++	}
++	if err := json.Unmarshal(raw, &result); err != nil {
++		return "", err
++	}
++	if result.Data.Object.ID == "" {
++		return "", errors.New("查不到这条视频：" + result.ErrMsg)
++	}
++	return result.Data.Object.ID, nil
++}
++
++func channels_error(err error) error {
++	if strings.Contains(err.Error(), "initialize the client socket") || strings.Contains(err.Error(), "runtime is not initialized") {
++		return err_not_ready
++	}
++	return err
++}
++
 +func fetch_share_url(object_id string) (string, error) {
 +	channels, ok := adapter.Get("wxchannels").(interface {
 +		FetchChannelsFeedShareUrl(oid string) (json.RawMessage, error)
@@ -403,10 +485,7 @@ index 0000000..cbe9e0b
 +	}
 +	raw, err := channels.FetchChannelsFeedShareUrl(object_id)
 +	if err != nil {
-+		if strings.Contains(err.Error(), "initialize the client socket") || strings.Contains(err.Error(), "runtime is not initialized") {
-+			return "", err_not_ready
-+		}
-+		return "", err
++		return "", channels_error(err)
 +	}
 +	return parse_share_url(raw)
 +}
@@ -457,10 +536,10 @@ index 0000000..cbe9e0b
 +}
 diff --git a/internal/api/filehelper_reply_test.go b/internal/api/filehelper_reply_test.go
 new file mode 100644
-index 0000000..1052a52
+index 0000000..41ef3c1
 --- /dev/null
 +++ b/internal/api/filehelper_reply_test.go
-@@ -0,0 +1,122 @@
+@@ -0,0 +1,144 @@
 +package api
 +
 +import (
@@ -473,6 +552,8 @@ index 0000000..1052a52
 +
 +	"github.com/gin-gonic/gin"
 +	"github.com/rs/zerolog"
++
++	"wx_channel/pkg/scraper/wxchannels"
 +)
 +
 +func new_test_reply(t *testing.T) (*reply_service, *reply_account) {
@@ -547,6 +628,26 @@ index 0000000..1052a52
 +		t.Fatalf("got %v", sent)
 +	}
 +	if r := s.state.Records; r[0].Link == "" || r[1].Link+r[1].Error != "" || r[2].Error == "" {
++		t.Fatalf("unexpected records: %+v", r)
++	}
++}
++
++func TestVideoOpenedInWeCom(t *testing.T) {
++	s, _ := new_test_reply(t)
++	s.resolve = func(export_id string) (string, error) {
++		if export_id == "export/gone" {
++			return "", errors.New("查不到")
++		}
++		return "7", nil // every export ID of the same video is different
++	}
++	open := func(export_id, video string) {
++		s.captured(wxchannels.PreviewFeed{ExportID: export_id, Nickname: "作者", Desc: "标题", VideoURL: video})
++	}
++	open("export/a", "https://v/old")
++	open("export/gone", "https://v/x")
++	open("export/b", "https://v/new")
++	r := s.state.Records
++	if len(r) != 2 || r[0].Link != "https://weixin.qq.com/sph/S7" || r[0].Video != "https://v/new" || r[0].Account != "企业微信" || r[1].Error != "查不到" {
 +		t.Fatalf("unexpected records: %+v", r)
 +	}
 +}
@@ -763,3 +864,17 @@ index 0000000..d454e20
 +		t.Fatal("expired session was restored")
 +	}
 +}
+diff --git a/pkg/scraper/wxchannels/interceptor.go b/pkg/scraper/wxchannels/interceptor.go
+index cffb946..fa43260 100644
+--- a/pkg/scraper/wxchannels/interceptor.go
++++ b/pkg/scraper/wxchannels/interceptor.go
+@@ -105,7 +105,8 @@ func NewInterceptorPlugins(cfg InterceptorConfig, logger *zerolog.Logger) []*ech
+ 			Str("asset_path", global_script_asset_path).
+ 			Msg("wxchannels interceptor initialized with global script")
+ 	}
+-	plugins := make([]*echo.Plugin, 0, 2)
++	plugins := make([]*echo.Plugin, 0, 3)
++	plugins = append(plugins, new_preview_plugin())
+ 	plugin_1 := &echo.Plugin{
+ 		Match: "channels.weixin.qq.com",
+ 		OnRequest: func(ctx *echo.Context) {

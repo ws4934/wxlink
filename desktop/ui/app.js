@@ -80,9 +80,12 @@ function formatTime(time) {
   const today = date.toDateString() === new Date().toDateString();
   return date.toLocaleString('zh-CN', { ...(!today && { month: 'numeric', day: 'numeric' }), hour: '2-digit', minute: '2-digit' });
 }
+// 企业微信打开的视频自带直链，大约一天后过期，过期了再走第三方解析
+const fresh = (record) => record.video && Date.now() - record.time < 12 * 3600 * 1000;
 const LINKS = {
   short: async (record) => record.link,
-  public: async (record) => (await request('GET', `/api/reply/public_url?link=${encodeURIComponent(record.link)}`)).url,
+  public: async (record) =>
+    fresh(record) ? record.video : (await request('GET', `/api/reply/public_url?link=${encodeURIComponent(record.link)}`)).url,
 };
 function createRecord(record) {
   const item = clone('record');
@@ -96,7 +99,8 @@ function createRecord(record) {
   item.querySelector('time').textContent = formatTime(record.time);
   item.querySelector('.error').textContent = record.error;
   item.querySelector('.pending').hidden = !!(record.link || record.error);
-  item.querySelector('.actions').hidden = !record.link;
+  item.querySelector('[data-kind=short]').hidden = !record.link;
+  item.querySelector('[data-kind=public]').hidden = !record.link && !fresh(record);
   for (const button of item.querySelectorAll('[data-kind]')) {
     button.onclick = act(async () => {
       button.disabled = true;
