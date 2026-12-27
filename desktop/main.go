@@ -51,6 +51,7 @@ func main() {
 		log.Fatal(err)
 	}
 	tool := &Tool{bin: filepath.Join(filepath.Dir(executable), "wx_video_download"), dir: dir, ports: []string{"2022", "2023"}, restoreProxy: disableOwnProxy}
+	wecom := NewWeComService(dir, toolURL)
 
 	var app *application.App
 	var window *application.WebviewWindow
@@ -64,6 +65,7 @@ func main() {
 			Copy:       func(text string) bool { return app.Clipboard.SetText(text) },
 			OpenWeChat: openWeChat,
 			OpenFolder: func() error { return exec.Command("open", dir).Run() },
+			WeCom:      wecom,
 			Autostart: func() bool {
 				on, _ := app.Autostart.IsEnabled()
 				return on
@@ -77,7 +79,7 @@ func main() {
 		})},
 		Mac:            application.MacOptions{ApplicationShouldTerminateAfterLastWindowClosed: false},
 		SingleInstance: &application.SingleInstanceOptions{UniqueID: id, OnSecondInstanceLaunch: func(application.SecondInstanceData) { show() }},
-		OnShutdown:     tool.Stop,
+		OnShutdown:     func() { wecom.Stop(); tool.Stop() },
 	})
 
 	window = app.Window.NewWithOptions(application.WebviewWindowOptions{

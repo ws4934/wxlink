@@ -124,3 +124,12 @@ dialog h2 { font-size: 15px; font-weight: 600; color: var(--ink); }
 #toast { position: fixed; left: calc(50% + 126px); bottom: 20px; translate: -50% 8px; padding: 7px 14px; border-radius: 9px; background: var(--ink); color: var(--canvas); font-weight: 500; opacity: 0; pointer-events: none; transition: opacity 160ms var(--ease), translate 160ms var(--ease); }
 #toast.shown { opacity: 1; translate: -50% 0; }
 @media (prefers-reduced-motion: reduce) { *, *::before { transition: none !important; } }
+
+/* 企业微信 */
+#wecom .actions { flex-wrap: wrap; }
+#wecom ul { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 6px; }
+#wecom li { display: grid; gap: 2px; padding: 6px 8px; border-radius: 8px; background: light-dark(#f4f4f4, #2a2a2a); }
+#wecom li small { color: var(--muted); word-break: break-all; }
+#wecom-progress:empty, #wecom-state:empty { display: none; }
+
+#wecom input[type="text"] { flex: 1; min-width: 0; padding: 6px 8px; border-radius: 8px; border: 1px solid light-dark(#ccc, #444); background: transparent; color: inherit; }

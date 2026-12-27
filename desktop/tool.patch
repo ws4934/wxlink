@@ -685,10 +685,18 @@ index 0000000..41ef3c1
 +	}
 +}
 diff --git a/pkg/filehelper/filehelper.go b/pkg/filehelper/filehelper.go
-index 0122e85..7f7ab88 100644
+index 0122e85..d8474ef 100644
 --- a/pkg/filehelper/filehelper.go
 +++ b/pkg/filehelper/filehelper.go
-@@ -20,6 +20,7 @@ import (
+@@ -1,6 +1,7 @@
+ package filehelper
+ 
+ import (
++	"bytes"
+ 	"encoding/json"
+ 	"fmt"
+ 	"io"
+@@ -20,6 +21,7 @@ import (
  // Config holds file transfer helper configuration
  type Config struct {
  	CallbackURL string // Message callback URL
@@ -696,7 +704,7 @@ index 0122e85..7f7ab88 100644
  }
  
  // Client is the file transfer helper client
-@@ -40,6 +41,8 @@ type Client struct {
+@@ -40,6 +42,8 @@ type Client struct {
  	uin        string
  	passTicket string
  	userName   string
@@ -705,7 +713,7 @@ index 0122e85..7f7ab88 100644
  	deviceID   string
  	entryHost  string
  	loginHost  string
-@@ -142,7 +145,7 @@ func NewClient(cfg *Config, logger *zerolog.Logger) *Client {
+@@ -142,7 +146,7 @@ func NewClient(cfg *Config, logger *zerolog.Logger) *Client {
  	if err != nil {
  		jar = nil // If creation fails, don't use cookie jar
  	}
@@ -714,7 +722,7 @@ index 0122e85..7f7ab88 100644
  		cfg:    cfg,
  		logger: logger,
  		httpClient: &http.Client{
-@@ -155,6 +158,8 @@ func NewClient(cfg *Config, logger *zerolog.Logger) *Client {
+@@ -155,6 +159,8 @@ func NewClient(cfg *Config, logger *zerolog.Logger) *Client {
  		msgCache:  make([]map[string]interface{}, 0),
  		stopChan:  make(chan struct{}),
  	}
@@ -723,7 +731,7 @@ index 0122e85..7f7ab88 100644
  }
  
  // GetQRCode gets the login QR code
-@@ -461,6 +466,7 @@ func (c *Client) completeLogin(redirectURI string) error {
+@@ -461,6 +467,7 @@ func (c *Client) completeLogin(redirectURI string) error {
  	c.mu.Unlock()
  
  	c.logger.Info().Str("uin", c.uin).Msg("Login successful")
@@ -731,7 +739,7 @@ index 0122e85..7f7ab88 100644
  	return nil
  }
  
-@@ -522,6 +528,8 @@ func (c *Client) webwxinit() error {
+@@ -522,6 +529,8 @@ func (c *Client) webwxinit() error {
  
  	c.mu.Lock()
  	c.userName = initResp.User.UserName
@@ -740,7 +748,7 @@ index 0122e85..7f7ab88 100644
  	if initResp.User.Uin != 0 {
  		c.uin = strconv.Itoa(initResp.User.Uin)
  	}
-@@ -732,6 +740,7 @@ func (c *Client) webwxsync() (*SyncResponse, error) {
+@@ -732,6 +741,7 @@ func (c *Client) webwxsync() (*SyncResponse, error) {
  		c.mu.Unlock()
  	}
  
@@ -748,6 +756,24 @@ index 0122e85..7f7ab88 100644
  	return &data, nil
  }
  
+@@ -787,9 +797,15 @@ func (c *Client) SendText(text string) error {
+ 		"Scene": 0,
+ 	}
+ 
+-	bodyBytes, _ := json.Marshal(reqBody)
++	// Do not HTML-escape & < > in the JSON body: WeCom stores the literal
++	// \u0026 sequence in the chat message when Content contains a URL with &.
++	var bodyBuf bytes.Buffer
++	enc := json.NewEncoder(&bodyBuf)
++	enc.SetEscapeHTML(false)
++	_ = enc.Encode(reqBody)
++	bodyBytes := bytes.TrimSuffix(bodyBuf.Bytes(), []byte("\n"))
+ 
+-	req, err := http.NewRequest("POST", apiURL, strings.NewReader(string(bodyBytes)))
++	req, err := http.NewRequest("POST", apiURL, bytes.NewReader(bodyBytes))
+ 	if err != nil {
+ 		return fmt.Errorf("创建请求失败: %w", err)
+ 	}
 diff --git a/pkg/filehelper/session.go b/pkg/filehelper/session.go
 new file mode 100644
 index 0000000..5e6aea8
@@ -927,3 +953,91 @@ index cffb946..9551077 100644
  				logger.Info().
  					Str("file", "pkg/scraper/wxchannels/interceptor.go").
  					Str("hostname", hostname).
+diff --git a/pkg/scraper/wxchannels/preview.go b/pkg/scraper/wxchannels/preview.go
+new file mode 100644
+index 0000000..f7fab2e
+--- /dev/null
++++ b/pkg/scraper/wxchannels/preview.go
+@@ -0,0 +1,82 @@
++package wxchannels
++
++// Capture the feed data of finder-preview pages opened inside WeChat/WeCom so
++// the desktop app can record the unencrypted direct video URL (eid + token
++// preview page calls get_feed_info with baseReq.generalToken + exportId).
++
++import (
++	"encoding/json"
++	"strings"
++
++	"github.com/ltaoo/echo"
++)
++
++// PreviewFeed is the subset of a finder-preview feed used by the desktop app.
++type PreviewFeed struct {
++	ExportID string
++	Nickname string
++	Desc     string
++	Cover    string
++	VideoURL string
++}
++
++// OnPreviewFeed is called whenever a finder-preview feed response is observed.
++var OnPreviewFeed func(PreviewFeed)
++
++func new_preview_plugin() *echo.Plugin {
++	return &echo.Plugin{
++		Match: "channels.weixin.qq.com",
++		OnResponse: func(ctx *echo.Context) {
++			path := ctx.Req.URL.Path
++			if !strings.Contains(path, "/finder-preview/") || !strings.Contains(path, "get_feed_info") {
++				return
++			}
++			body, err := ctx.GetResponseBody()
++			if err != nil || body == "" {
++				return
++			}
++			var resp struct {
++				Data struct {
++					FeedInfo struct {
++						Description   string `json:"description"`
++						CoverURL      string `json:"coverUrl"`
++						VideoURL      string `json:"videoUrl"`
++						H264VideoInfo struct {
++							VideoURL string `json:"videoUrl"`
++						} `json:"h264VideoInfo"`
++						H265VideoInfo struct {
++							VideoURL string `json:"videoUrl"`
++						} `json:"h265VideoInfo"`
++					} `json:"feedInfo"`
++					AuthorInfo struct {
++						Nickname string `json:"nickname"`
++					} `json:"authorInfo"`
++					SceneInfo struct {
++						DynamicExportID string `json:"dynamicExportId"`
++					} `json:"sceneInfo"`
++				} `json:"data"`
++			}
++			if json.Unmarshal([]byte(body), &resp) != nil {
++				return
++			}
++			fi := resp.Data.FeedInfo
++			video := fi.VideoURL
++			if video == "" {
++				video = fi.H264VideoInfo.VideoURL
++			}
++			if video == "" {
++				video = fi.H265VideoInfo.VideoURL
++			}
++			exportID := resp.Data.SceneInfo.DynamicExportID
++			if exportID == "" {
++				exportID = ctx.Req.URL.Query().Get("eid")
++			}
++			if exportID == "" || (fi.Description == "" && video == "") {
++				return
++			}
++			if OnPreviewFeed != nil {
++				OnPreviewFeed(PreviewFeed{ExportID: exportID, Nickname: resp.Data.AuthorInfo.Nickname, Desc: fi.Description, Cover: fi.CoverURL, VideoURL: video})
++			}
++		},
++	}
++}

@@ -227,6 +227,81 @@ $('step-cert').querySelector('button').onclick = installCertificate;
 $('step-account').querySelector('button').onclick = act(() => login('new'));
 $('step-channels').querySelector('button').onclick = act(() => request('POST', '/app/wechat'));
 
+/* 企业微信 */
+let wecomState;
+const WECOM_SIGN = { ready: '已处理', official: '未处理', adhoc: '需重新处理', missing: '未安装' };
+function renderWeCom() {
+  const w = wecomState;
+  if (!w) return;
+  $('wecom').hidden = false;
+  const parts = [];
+  if (w.busy) {
+    parts.push(w.progress || '处理中…');
+  } else {
+    parts.push(`签名：${WECOM_SIGN[w.sign] ?? w.sign}`);
+    parts.push(`密钥：${w.key === 'ready' ? '已就绪' : w.key === 'scanning' ? '扫描中' : '未获取'}`);
+    parts.push(w.listening ? '监听中' : '未监听');
+    parts.push(w.running ? '企业微信已登录' : '企业微信未运行');
+    parts.push(`回复：${w.reply_mode === 'public' ? '直链' : '短链'}`);
+    if (!w.full_disk_access) parts.push('需开启完全磁盘访问权限');
+    if (!w.ax_trusted) parts.push('需开启辅助功能权限才能自动回复');
+  }
+  $('wecom-state').textContent = parts.join(' · ');
+  $('wecom-progress').textContent = w.busy ? (w.progress || '') : '';
+  $('wecom-error').hidden = !w.error;
+  $('wecom-error').textContent = w.error || '';
+  $('wecom-fda').hidden = !!w.full_disk_access;
+  $('wecom-ax').hidden = !!w.ax_trusted;
+  $('wecom-listen').checked = !!w.listening;
+  $('wecom-dry').checked = !!w.dry_run;
+  $('wecom-resign').hidden = w.sign === 'ready';
+  $('wecom-restore').hidden = !w.backup || w.sign === 'official';
+  $('wecom-scan').hidden = w.key === 'ready' || !!w.busy;
+  $('wecom-listen').disabled = !!w.busy || w.key !== 'ready';
+  const records = w.records || [];
+  $('wecom-clear').hidden = !records.length;
+  $('wecom-records').replaceChildren(...records.slice(0, 5).map((r) => {
+    const li = document.createElement('li');
+    const title = document.createElement('strong');
+    title.textContent = r.title || r.nickname || r.chat;
+    const meta = document.createElement('small');
+    meta.textContent = `${r.chat} · ${formatTime(r.time)}`;
+    const link = document.createElement('small');
+    link.textContent = r.link || r.error || '';
+    li.append(title, meta, link);
+    if (r.video) {
+      const copy = document.createElement('button');
+      copy.className = 'quiet';
+      copy.type = 'button';
+      copy.textContent = '复制直链';
+      copy.onclick = async () => {
+        try {
+          await request('POST', '/app/copy', r.video);
+          toast('已复制直链');
+        } catch (error) {
+          toast(error.message);
+        }
+      };
+      li.append(copy);
+    }
+    return li;
+  }));
+}
+async function refreshWeCom() {
+  try {
+    wecomState = await request('GET', '/app/wecom');
+    renderWeCom();
+  } catch (_) { /* ignore */ }
+}
+$('wecom-listen').onchange = act(() => request('PUT', '/app/wecom/listening', $('wecom-listen').checked));
+$('wecom-dry').onchange = act(() => request('PUT', '/app/wecom/dry-run', $('wecom-dry').checked));
+$('wecom-scan').onclick = act(async () => { await request('POST', '/app/wecom/scan'); toast('正在获取密钥，请稍候'); });
+$('wecom-resign').onclick = act(async () => { toast('正在处理企业微信，会退出并重启它'); await request('POST', '/app/wecom/resign'); toast('企业微信已处理'); });
+$('wecom-restore').onclick = act(async () => { toast('正在还原企业微信'); await request('POST', '/app/wecom/restore'); toast('已还原官方版本'); });
+$('wecom-clear').onclick = act(() => request('DELETE', '/app/wecom/records'));
+$('wecom-fda').onclick = act(async () => { await request('POST', '/app/wecom/permissions/full-disk'); toast('请在系统设置里勾选「视频号转链接」，然后重新打开软件'); });
+$('wecom-ax').onclick = act(async () => { await request('POST', '/app/wecom/permissions/accessibility'); toast('请在系统设置里勾选「视频号转链接」'); });
+
 /* 状态 */
 let ready = false;
 $('power').onchange = act(async () => {
@@ -236,6 +311,7 @@ $('power').onchange = act(async () => {
 $('open-wechat').onclick = act(() => request('POST', '/app/wechat'));
 $('autostart').onchange = act(() => request('PUT', '/app/autostart', $('autostart').checked));
 $('reply').onchange = act((event) => request('PUT', '/api/reply/settings', { reply: event.target.value }));
+$('wechat-listen').onchange = act(() => request('PUT', '/api/reply/settings', { paused: !$('wechat-listen').checked }));
 $('clear').onclick = act(() => request('DELETE', '/api/reply/records'));
 
 async function refresh() {
@@ -253,8 +329,11 @@ async function refresh() {
   $('channels-missing').hidden = state.channels;
   $('autostart').checked = state.autostart;
   $('add').disabled = $('reply').disabled = !ready;
+  refreshWeCom();
   if (!reply) return;
   accounts = reply.accounts;
+  $('wechat-listen').checked = !reply.paused;
+  $('wechat-listen').disabled = !ready;
   document.querySelector(`[name=reply][value=${reply.reply}]`).checked = true;
   renderAccounts();
   renderRecords(reply.records ?? []);

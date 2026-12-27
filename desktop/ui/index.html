@@ -14,6 +14,10 @@
 
       <section>
         <h2>文件传输助手</h2>
+        <label class="row">
+          <span><strong>监听微信</strong><small id="wechat-listen-note">关闭后不再处理转发的新卡片</small></span>
+          <input id="wechat-listen" type="checkbox" role="switch" aria-labelledby="wechat-listen-note" />
+        </label>
         <ul id="accounts"></ul>
         <button id="add" class="button wide" type="button">添加账号</button>
       </section>
@@ -25,6 +29,30 @@
           <p>没有打开视频号，暂时换不了链接。打开后停在那个页面就行。</p>
           <button id="open-wechat" class="button" type="button">打开微信</button>
         </div>
+      </section>
+
+      <section id="wecom" hidden>
+        <h2>企业微信</h2>
+        <p id="wecom-state" class="hint"></p>
+        <p id="wecom-error" class="notice" hidden></p>
+        <button id="wecom-fda" class="button wide" type="button" hidden>开启完全磁盘访问权限</button>
+        <button id="wecom-ax" class="button wide" type="button" hidden>开启辅助功能权限</button>
+        <label class="row">
+          <span><strong>监听企业微信</strong><small id="wecom-listen-note">后台监听单聊视频号卡片并自动回复（企业微信窗口不要最小化）</small></span>
+          <input id="wecom-listen" type="checkbox" role="switch" aria-labelledby="wecom-listen-note" />
+        </label>
+        <label class="row">
+          <span><strong>只记录不回复</strong><small>调试用：生成链接但不发出</small></span>
+          <input id="wecom-dry" type="checkbox" role="switch" />
+        </label>
+        <div class="actions">
+          <button id="wecom-resign" class="button" type="button">处理企业微信</button>
+          <button id="wecom-restore" class="button" type="button">还原官方签名</button>
+          <button id="wecom-scan" class="button" type="button">获取密钥</button>
+        </div>
+        <p id="wecom-progress" class="hint" role="status"></p>
+        <ul id="wecom-records"></ul>
+        <button id="wecom-clear" class="quiet" type="button" hidden>清空企业微信记录</button>
       </section>
 
       <button id="settings-open" class="button wide" type="button" aria-pressed="false">设置</button>
