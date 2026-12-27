@@ -1,4 +1,4 @@
-import { toolState } from './api.js';
+import { getPublicVideoUrl, toolState } from './api.js';
 
 const $ = (id) => document.getElementById(id);
 const clone = (id) => $(id).content.firstElementChild.cloneNode(true);
@@ -36,11 +36,18 @@ const checkStates = () =>
     label.className = `state ${state === 'ok' ? 'ok' : 'bad'}`;
   });
 
-function copyButton(button, value) {
-  button.hidden = !value;
+// getValue 可以是异步的：公网直链点击时才去解析
+function copyButton(button, visible, getValue, onError) {
+  button.hidden = !visible;
   button.onclick = async () => {
-    await navigator.clipboard.writeText(value);
-    button.textContent = '已复制';
+    button.disabled = true;
+    try {
+      await navigator.clipboard.writeText(await getValue());
+      button.textContent = '已复制';
+    } catch (error) {
+      onError(error.message);
+    }
+    button.disabled = false;
   };
 }
 
@@ -53,10 +60,15 @@ function renderCards(cards) {
       item.querySelector('.desc').textContent = card.desc || '（无描述）';
       item.querySelector('.author').textContent = card.nickname;
       const result = item.querySelector('.result');
-      result.classList.add(card.videoUrl ? 'ok' : card.error ? 'bad' : 'pending');
-      result.querySelector('.text').textContent = card.videoUrl ? '已完成' : card.error || '处理中…';
-      copyButton(result.querySelector('.copy-video'), card.videoUrl);
-      copyButton(result.querySelector('.copy-link'), card.shortLink);
+      const show = (state, text) => {
+        result.className = `result ${state}`;
+        result.querySelector('.text').textContent = text;
+      };
+      show(card.videoUrl ? 'ok' : card.error ? 'bad' : 'pending', card.videoUrl ? '已完成，点击复制' : card.error || '处理中…');
+      const fail = (message) => show('bad', message);
+      copyButton(result.querySelector('.copy-link'), card.shortLink, () => card.shortLink, fail);
+      copyButton(result.querySelector('.copy-public'), card.shortLink, () => getPublicVideoUrl(card.shortLink), fail);
+      copyButton(result.querySelector('.copy-video'), card.videoUrl, () => card.videoUrl, fail);
       const retry = result.querySelector('.retry');
       retry.hidden = !!card.videoUrl;
       retry.onclick = () => chrome.runtime.sendMessage({ type: 'cards', cards: [card] });

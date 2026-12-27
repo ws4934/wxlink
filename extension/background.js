@@ -1,4 +1,4 @@
-import { getShortLink, getVideoUrl } from './api.js';
+import { getLocalVideoUrl, getShortLink } from './api.js';
 
 const FILEHELPER = ['https://filehelper.weixin.qq.com/*', 'https://szfilehelper.weixin.qq.com/*'];
 const MAX_CARDS = 100;
@@ -28,7 +28,7 @@ async function convert({ objectId, nickname, desc }) {
       shortLink = await getShortLink(objectId);
       await update({ shortLink });
     }
-    await update({ videoUrl: await getVideoUrl(objectId) });
+    await update({ videoUrl: await getLocalVideoUrl(objectId) });
   } catch (error) {
     await update({ error: error.message });
   }

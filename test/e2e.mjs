@@ -1,4 +1,4 @@
-// 真实 Chrome + 模拟的传输助手和转换工具。
+// 真实 Chrome + 模拟的传输助手、转换工具和第三方解析服务。
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -24,8 +24,14 @@ const sync = {
 };
 
 const json = (res, data) => res.setHeader('Content-Type', 'application/json').end(JSON.stringify(data));
-const sites = https.createServer({ key: fs.readFileSync(`${tmp}/key.pem`), cert: fs.readFileSync(`${tmp}/cert.pem`) }, (req, res) => {
+const sites = https.createServer({ key: fs.readFileSync(`${tmp}/key.pem`), cert: fs.readFileSync(`${tmp}/cert.pem`) }, async (req, res) => {
   const url = new URL(req.url, `https://${req.headers.host}`);
+  if (url.pathname === '/api/fetch_video_profile') {
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    const code = JSON.parse(body).url.split('/').pop();
+    return json(res, code === 'S2' ? { error: 'missing wx_export_id' } : { data: { feedInfo: { videoUrl: `https://finder.video.qq.com/${code}` } } });
+  }
   if (url.pathname.endsWith('/webwxsync')) return json(res, { AddMsgList: sync[url.searchParams.get('batch')] });
   res.setHeader('Content-Type', 'text/html; charset=utf-8').end(`<div class="page page__login page-logined"></div><script>
     window.sync = (batch) => { const x = new XMLHttpRequest(); x.open('POST', '/cgi-bin/mmwebwx-bin/webwxsync?batch=' + batch); x.send('{}'); };
@@ -57,7 +63,7 @@ const startTool = () => new Promise((resolve, reject) => tool.once('error', reje
 const target = `127.0.0.1:${sites.address().port}`;
 const browser = await puppeteer.launch({
   channel: 'chrome', pipe: true, enableExtensions: true, userDataDir: `${tmp}/profile`,
-  args: ['--ignore-certificate-errors', `--host-resolver-rules=MAP filehelper.weixin.qq.com ${target},MAP 127.0.0.1:2022 127.0.0.1:${freePort}`],
+  args: ['--ignore-certificate-errors', `--host-resolver-rules=MAP filehelper.weixin.qq.com ${target},MAP sph.allconning.com ${target},MAP 127.0.0.1:2022 127.0.0.1:${freePort}`],
 });
 try {
   // 传输助手先打开，插件后安装；转换工具还没启动
@@ -84,15 +90,23 @@ try {
   await panel.click('.retry');
   await panel.waitForSelector('.result.ok');
   await panel.bringToFront();
-  await panel.click('.copy-video');
-  await panel.waitForFunction(() => document.querySelector('.copy-video').textContent === '已复制');
-  assert.equal(await panel.evaluate(() => navigator.clipboard.readText()), 'http://127.0.0.1:2022/play?url=https%3A%2F%2Ffinder.video.qq.com%2F14922772523523115026%3Ftoken%3Dt&key=7');
+  for (const [button, expected] of [
+    ['.copy-link', 'https://weixin.qq.com/sph/S14922772523523115026'],
+    ['.copy-public', 'https://finder.video.qq.com/S14922772523523115026'],
+    ['.copy-video', 'http://127.0.0.1:2022/play?url=https%3A%2F%2Ffinder.video.qq.com%2F14922772523523115026%3Ftoken%3Dt&key=7'],
+  ]) {
+    await panel.click(button);
+    await panel.waitForFunction((b) => document.querySelector(b).textContent === '已复制', {}, button);
+    assert.equal(await panel.evaluate(() => navigator.clipboard.readText()), expected);
+  }
 
   // 刷新后走 manifest 注入；同一视频再次转发沿用旧短链
   await page.reload();
   await page.evaluate(() => { sync('first'); sync('second'); });
   await panel.waitForFunction(() => document.querySelector('.result.bad') && document.querySelector('.result.ok'));
   assert.match(await text('.result.bad .text'), /作品已删除/);
+  await panel.click('.result.bad .copy-public');
+  await panel.waitForFunction(() => document.querySelector('.result.bad .text').textContent.includes('missing wx_export_id'));
   assert.equal((await panel.$$('#cards li')).length, 2);
   assert.equal(shareCalls, 2);
   await panel.screenshot({ path: `${tmp}/panel.png` });

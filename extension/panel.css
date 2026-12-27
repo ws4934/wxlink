@@ -22,8 +22,8 @@ button:hover { border-color: var(--muted); }
 .desc { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 .author, #empty { color: var(--muted); }
 #empty { margin-top: 8px; }
-.result { display: flex; gap: 8px; align-items: center; margin-top: 6px; }
-.result .text { flex: 1; min-width: 0; overflow-wrap: anywhere; color: var(--muted); }
+.result { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 6px; }
+.result .text { flex: 1 0 100%; overflow-wrap: anywhere; color: var(--muted); }
 .result.ok .text { color: var(--ok); }
 .result.bad .text { color: var(--bad); }
 [hidden] { display: none !important; }
