@@ -24,6 +24,11 @@
         </button>
       </nav>
 
+      <section id="update" class="notice" hidden>
+        <p id="update-ready"></p>
+        <button id="update-restart" class="button" type="button">重新启动</button>
+      </section>
+
       <section id="wechat" hidden>
         <h2>电脑微信</h2>
         <p id="channels-ok" class="connected">视频号已连接</p>
@@ -154,7 +159,14 @@
           </div>
           <pre id="log" tabindex="0" hidden></pre>
         </section>
-        <p class="hint">1.4.0，转换部分基于 wx_channels_download v261123。按原作者的许可，不能收费分发。</p>
+        <section>
+          <h2>软件更新</h2>
+          <div class="item">
+            <div><strong id="version"></strong><small id="update-note"></small></div>
+            <div class="actions"><button id="update-check" class="button" type="button">检查更新</button></div>
+          </div>
+        </section>
+        <p class="hint">转换部分基于 wx_channels_download v261123。按原作者的许可，不能收费分发。</p>
       </div>
     </main>
 

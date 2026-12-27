@@ -11,6 +11,7 @@ import (
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
+	"github.com/wailsapp/wails/v3/pkg/updater"
 )
 
 const (
@@ -35,6 +36,7 @@ func openWeChat() error {
 }
 
 func main() {
+	updater.HandleHelperMode() // 更新时会再运行一次本程序来替换软件，不能往下启动
 	support, err := os.UserConfigDir()
 	if err != nil {
 		log.Fatal(err)
@@ -52,6 +54,7 @@ func main() {
 	}
 	tool := &Tool{bin: filepath.Join(filepath.Dir(executable), "wx_video_download"), dir: dir, ports: []string{"2022", "2023"}, restoreProxy: disableOwnProxy}
 	wecom := NewWeComService(dir, toolURL)
+	updates := &Updates{}
 
 	var app *application.App
 	var window *application.WebviewWindow
@@ -66,6 +69,7 @@ func main() {
 			OpenWeChat: openWeChat,
 			OpenFolder: func() error { return exec.Command("open", dir).Run() },
 			WeCom:      wecom,
+			Updates:    updates,
 			Autostart: func() bool {
 				on, _ := app.Autostart.IsEnabled()
 				return on
@@ -79,7 +83,7 @@ func main() {
 		})},
 		Mac:            application.MacOptions{ApplicationShouldTerminateAfterLastWindowClosed: false},
 		SingleInstance: &application.SingleInstanceOptions{UniqueID: id, OnSecondInstanceLaunch: func(application.SecondInstanceData) { show() }},
-		OnShutdown:     func() { wecom.Stop(); tool.Stop() },
+		OnShutdown:     func() { updates.Stop(); wecom.Stop(); tool.Stop() },
 	})
 
 	window = app.Window.NewWithOptions(application.WebviewWindowOptions{
@@ -95,10 +99,20 @@ func main() {
 
 	menu := app.NewMenu()
 	menu.Add("打开" + name).OnClick(func(*application.Context) { show() })
+	update := menu.Add("").SetHidden(true).OnClick(func(*application.Context) {
+		if err := updates.Restart(); err != nil {
+			log.Println(err)
+		}
+	})
 	menu.AddSeparator()
 	menu.Add("退出").OnClick(func(*application.Context) { app.Quit() })
 	app.SystemTray.New().SetTemplateIcon(trayIcon).SetMenu(menu)
 
+	if err := updates.Start(app.Updater, func(version string) {
+		application.InvokeSync(func() { update.SetLabel("重新启动，更新到 " + version).SetHidden(false) })
+	}); err != nil {
+		log.Println(err)
+	}
 	if err := tool.Start(); err != nil {
 		log.Println(err) // 界面上会显示原因
 	}

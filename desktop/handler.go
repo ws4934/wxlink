@@ -24,6 +24,7 @@ type System struct {
 	Autostart    func() bool
 	SetAutostart func(on bool) error
 	WeCom        *WeComService
+	Updates      *Updates
 }
 
 func newHandler(tool *Tool, toolURL string, system System) http.Handler {
@@ -74,6 +75,14 @@ func newHandler(tool *Tool, toolURL string, system System) http.Handler {
 		io.WriteString(w, tool.Log())
 	})
 	mux.HandleFunc("POST /app/folder", func(w http.ResponseWriter, _ *http.Request) { finish(w, system.OpenFolder()) })
+	if updates := system.Updates; updates != nil {
+		mux.HandleFunc("GET /app/update", func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			json.NewEncoder(w).Encode(updates.Status())
+		})
+		mux.HandleFunc("POST /app/update", func(w http.ResponseWriter, _ *http.Request) { finish(w, updates.Check()) })
+		mux.HandleFunc("POST /app/update/restart", func(w http.ResponseWriter, _ *http.Request) { finish(w, updates.Restart()) })
+	}
 	if wecom := system.WeCom; wecom != nil {
 		mux.HandleFunc("GET /app/wecom", func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Type", "application/json")

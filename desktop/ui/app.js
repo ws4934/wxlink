@@ -307,6 +307,19 @@ $('wecom-clear').onclick = act(() => request('DELETE', '/app/wecom/records'));
 $('step-fda').querySelector('button').onclick = act(async () => { await request('POST', '/app/wecom/permissions/full-disk'); toast('请在系统设置里勾选「视频号转链接」，然后重新打开软件'); });
 $('step-ax').querySelector('button').onclick = act(async () => { await request('POST', '/app/wecom/permissions/accessibility'); toast('请在系统设置里勾选「视频号转链接」'); });
 
+/* 软件更新 */
+async function refreshUpdate() {
+  const { version, busy, ready: next, error } = await request('GET', '/app/update');
+  $('version').textContent = `当前版本 ${version}`;
+  $('update-note').textContent = busy ? '正在检查和下载…' : next ? `${next} 已下载，重新启动后生效` : error ? `没能更新：${error}` : '已经是最新版，有新版会自动下载';
+  $('update-check').disabled = busy;
+  $('update-check').hidden = !!next;
+  $('update').hidden = !next;
+  $('update-ready').textContent = `新版 ${next} 已下载好`;
+}
+$('update-check').onclick = act(() => request('POST', '/app/update'));
+$('update-restart').onclick = act(() => request('POST', '/app/update/restart'));
+
 /* 状态 */
 let ready = false;
 $('power').onchange = act(async () => {
@@ -336,6 +349,7 @@ async function refresh() {
   $('autostart').checked = state.autostart;
   $('add').disabled = $('reply').disabled = !ready;
   refreshWeCom();
+  refreshUpdate().catch(() => {});
   if (!reply) {
     if (!shown) renderEmpty(false, running ? '正在启动…' : '已停止', running ? '' : '打开左上角的开关，就能继续转换和回复。');
     return;
