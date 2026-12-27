@@ -48,9 +48,11 @@ const server = https.createServer({ key: fs.readFileSync(`${tmp}/key.pem`), cert
     if (url.pathname === '/cgi-bin/videosnap') return json({ base_resp: { ret: 0 }, list: ['1', '2'].map((n) => ({ nonce_id: `${n}99`, export_id: `export/${n}` })) });
     return html('home');
   }
+  if (req.method !== 'POST') return res.writeHead(404).end(); // 浏览器自动请求的 favicon 等
   const data = JSON.parse(body);
   if (url.pathname.endsWith('/auth_data')) return json({ errCode: 0, data: { finderUser: { nickname: '测试号' } } });
-  if (url.pathname.endsWith('/get_object_short_link')) return json({ errCode: 0, data: { shortUrl: `https://weixin.qq.com/sph/S${data.exportId.split('/')[1]}` } });
+  if (url.pathname === '/micro/content/cgi-bin/mmfinderassistant-bin/post/batch_get_feed_by_exportId') return json({ errCode: 0, data: { feedList: [{ exportId: data.exportIds[0].replace('export/', 'export/S') }] } });
+  if (url.pathname.endsWith('/get_object_short_link')) return json({ errCode: 0, data: { shortUrl: `https://weixin.qq.com/sph/${data.exportId.split('/')[1]}` } });
   if (url.pathname.endsWith('/get_feed_info')) return json({ errCode: 0, data: data.shortUri === 'S1' ? { authorInfo: { nickname: '问题君' } } : { errMsg: { type: 2, title: '此内容暂时无法播放' } } });
   res.writeHead(404).end();
 });

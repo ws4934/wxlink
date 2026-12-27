@@ -1,7 +1,8 @@
-// 卡片 → export ID（公众号后台）→ 短链（视频号助手）→ 校验（预览接口）
+// 卡片 → export ID（公众号后台）→ 换成助手的 export ID → 短链（视频号助手）→ 校验（预览接口）
 const MP = 'https://mp.weixin.qq.com';
 const CHANNELS = 'https://channels.weixin.qq.com';
 const ASSISTANT = `${CHANNELS}/cgi-bin/mmfinderassistant-bin`;
+const ASSISTANT_CONTENT = `${CHANNELS}/micro/content/cgi-bin/mmfinderassistant-bin`;
 const MAX_PAGES = 10;
 
 async function request(url, init) {
@@ -27,12 +28,20 @@ export async function assistantLogin() {
   return errCode === 0 ? { state: 'ok', nickname: data.finderUser?.nickname } : { state: 'logged-out' };
 }
 
+async function assistant(url, body) {
+  const { errCode, data } = await post(url, body);
+  if (errCode >= 300330 && errCode < 300350) throw new Error('视频号助手未登录或已过期');
+  if (errCode) throw new Error(`视频号助手返回错误（${errCode}）`);
+  return data;
+}
+
 async function* feeds(token, params) {
   let buffer = '';
   for (let page = 0; page < MAX_PAGES; page++) {
     const query = new URLSearchParams({ ...params, buffer, count: 15, scene: 0, token, lang: 'zh_CN', f: 'json', ajax: 1 });
-    const { base_resp, list = [], continue_flag, last_buff } = await (await request(`${MP}/cgi-bin/videosnap?${query}`)).json();
+    const { base_resp, acct, list = [], continue_flag, last_buff } = await (await request(`${MP}/cgi-bin/videosnap?${query}`)).json();
     if (base_resp?.ret) throw new Error(`公众号后台查询失败：${base_resp.err_msg}（${base_resp.ret}）`);
+    if (!list.length && acct?.ext_flag === 1) throw new Error('公众号后台看不到这位作者的作品，无法生成（请在手机上复制链接）');
     yield* list;
     if (!continue_flag || !last_buff) return;
     buffer = last_buff;
@@ -57,21 +66,23 @@ async function findExportId({ username, desc, nonceId }) {
 }
 
 export async function createShortLink(card) {
-  const exportId = await findExportId(card);
+  // 公众号的 export ID 直接生成的短链打不开，要先换成视频号助手返回的那个。
+  const { feedList } = await assistant(`${ASSISTANT_CONTENT}/post/batch_get_feed_by_exportId`, {
+    exportIds: [await findExportId(card)],
+  });
+  if (!feedList.length) throw new Error('视频号助手查不到这条视频');
 
-  const { errCode, data } = await post(`${ASSISTANT}/post/get_object_short_link`, {
-    exportId,
+  const { shortUrl } = await assistant(`${ASSISTANT}/post/get_object_short_link`, {
+    exportId: feedList[0].exportId,
     nonceId: card.nonceId,
     scene: card.feedType === '2' ? 10 : 40, // 与视频号助手前端一致：图文 10，视频 40
   });
-  if (errCode >= 300330 && errCode < 300350) throw new Error('视频号助手未登录或已过期');
-  if (!data?.shortUrl) throw new Error(`生成短链失败（${errCode}）`);
 
   // 接口对打不开的短链也返回成功，必须用预览接口确认。
   const preview = await post(`${CHANNELS}/finder-preview/api/feed/get_feed_info`, {
     baseReq: { generalToken: '' },
-    shortUri: data.shortUrl.split('/').pop(),
+    shortUri: shortUrl.split('/').pop(),
   });
   if (!preview.data?.authorInfo?.nickname) throw new Error(`短链打不开：${preview.data?.errMsg?.title ?? '预览接口异常'}`);
-  return data.shortUrl;
+  return shortUrl;
 }
