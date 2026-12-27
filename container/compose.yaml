@@ -1,0 +1,13 @@
+services:
+  wx-channels:
+    build: .
+    image: dev-wx-channels:v261123
+    container_name: dev-wx-channels
+    hostname: wx-linux # 固定不变，微信才会认为是同一台设备
+    shm_size: 1gb # 默认 64 MB 会让视频号页面崩溃
+    security_opt: [seccomp=unconfined]
+    cap_add: [NET_ADMIN]
+    devices: [/dev/net/tun]
+    environment: { PUID: 1000, PGID: 1000, TZ: Asia/Shanghai, RESOLUTION: 1920x1080x24 }
+    ports: ["127.0.0.1:3000:3000", "127.0.0.1:2022:2022"]
+    volumes: [../wechat-data:/config]

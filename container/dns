@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# Mac 上的 Clash 类代理会给域名返回 198.18.x.x 虚拟地址，工具连不上；这里改用加密 DNS 查真实地址。
+echo 'nameserver 127.0.0.1' > /etc/resolv.conf
+exec unbound -d -c /etc/unbound/dot.conf
