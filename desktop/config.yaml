@@ -53,7 +53,7 @@ proxy:
     port: 9900
   tun: false
   defaultInterface: ""
-  skipInstallRootCert: false
+  skipInstallRootCert: true
   upstreamProxy: ""
 
 cookie:

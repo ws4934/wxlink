@@ -4,10 +4,12 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -64,6 +66,26 @@ func TestCrashIsReportedAndProxyRestored(t *testing.T) {
 	}
 }
 
+func TestBusyPortIsExplained(t *testing.T) {
+	tool, _ := fakeTool(t, obedient)
+	busy, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, port, _ := net.SplitHostPort(busy.Addr().String())
+	tool.ports = []string{port}
+	if err := tool.Start(); err == nil || !strings.Contains(err.Error(), port+" 被其他程序占用") {
+		t.Fatalf("got %v", err)
+	}
+	if running, reason := tool.Status(); running || reason == "" {
+		t.Fatal("the interface has nothing to show")
+	}
+	busy.Close()
+	if err := tool.Start(); err != nil {
+		t.Fatal("still refused after the port was freed:", err)
+	}
+}
+
 func TestLogIsReadable(t *testing.T) {
 	tool, _ := fakeTool(t, obedient)
 	os.WriteFile(filepath.Join(tool.dir, "tool.log"), []byte("\x1b[32mstarted\x1b[0m\n[GIN] 2026 | GET /x\n\nfailed: port in use\n"), 0o600)
@@ -113,6 +135,18 @@ func TestCertificateSwitch(t *testing.T) {
 	}
 }
 
+func TestConfigNeverInstallsTheSharedCertificate(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "config.yaml")
+	read := func() string { raw, _ := os.ReadFile(file); return string(raw) }
+	if err := prepareConfig(file, defaultConfig); err != nil || !strings.Contains(read(), "skipInstallRootCert: true") {
+		t.Fatal("first config would install the shared certificate", err)
+	}
+	os.WriteFile(file, []byte("proxy:\n    port: 2023\n    skipinstallrootcert: false\n"), 0o600) // as saved by the tool
+	if err := prepareConfig(file, defaultConfig); err != nil || read() != "proxy:\n    port: 2023\n    skipinstallrootcert: true\n" {
+		t.Fatalf("%v: %q", err, read())
+	}
+}
+
 func fakeAPI(reply string) *httptest.Server {
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
@@ -121,7 +155,7 @@ func fakeAPI(reply string) *httptest.Server {
 		case r.URL.Path == "/api/reply":
 			io.WriteString(w, reply)
 		case r.URL.Path == "/api/proxy/status":
-			io.WriteString(w, `{"code":0,"data":{"certificate":{"name":"mitmproxy","source":"mitmproxy","trusted":true,"detail":{"not_after":"2036-07-24T09:43:54Z"}},"system_proxy":{"enabled":true,"matched":true,"current":{"device":"Wi-Fi","hostname":"127.0.0.1","port":"2023"}}}}`)
+			io.WriteString(w, `{"code":0,"data":{"certificate":{"name":"mitmproxy","source":"mitmproxy","trusted":`+strconv.FormatBool(os.Getenv("UI_PREVIEW_FRESH") == "")+`,"detail":{"not_after":"2036-07-24T09:43:54Z"}},"system_proxy":{"enabled":true,"matched":true,"current":{"device":"Wi-Fi","hostname":"127.0.0.1","port":"2023"}}}}`)
 		case strings.HasSuffix(r.URL.Path, "/login"):
 			io.WriteString(w, `{"id":"new"}`)
 		case r.URL.Path == "/api/reply/public_url":

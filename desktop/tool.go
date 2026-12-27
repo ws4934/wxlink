@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,6 +18,7 @@ import (
 // is given back whenever it stops.
 type Tool struct {
 	bin, dir     string
+	ports        []string // must be free before the tool starts
 	restoreProxy func()
 
 	mu     sync.Mutex
@@ -41,6 +43,14 @@ func (t *Tool) Start() error {
 	}
 	t.err = ""
 	t.stopLeftover()
+	for _, port := range t.ports {
+		listener, err := net.Listen("tcp", "127.0.0.1:"+port)
+		if err != nil {
+			t.err = "端口 " + port + " 被其他程序占用，关掉它后再打开开关"
+			return errors.New(t.err)
+		}
+		listener.Close()
+	}
 	log, err := os.Create(filepath.Join(t.dir, "tool.log"))
 	if err != nil {
 		return err

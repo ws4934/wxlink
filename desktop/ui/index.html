@@ -33,9 +33,17 @@
     <main id="history">
       <header><h1>最近转发</h1><button id="clear" class="quiet" type="button">清空</button></header>
       <ol id="records"></ol>
+      <div id="setup" hidden>
+        <p class="desc">还差几步就能用</p>
+        <ol>
+          <li id="step-cert"><span><strong>安装证书</strong><small>只有这台电脑有，用来读取微信的视频号页面。需要输入 Mac 密码</small></span><button class="button" type="button">安装</button></li>
+          <li id="step-account"><span><strong>添加文件传输助手账号</strong><small>用平时转发视频的手机微信扫码</small></span><button class="button" type="button">添加</button></li>
+          <li id="step-channels"><span><strong>在电脑微信里打开视频号</strong><small>打开后停在那个页面，不要关</small></span><button class="button" type="button">打开微信</button></li>
+        </ol>
+      </div>
       <div id="empty">
         <p class="desc">还没有转发记录</p>
-        <p class="meta">先在左边添加账号，用手机微信扫码。然后用那个微信把视频号视频转发给「文件传输助手」，它会直接在聊天里回复链接。</p>
+        <p class="meta">在手机上把视频号视频转发给「文件传输助手」，它会直接在聊天里回复链接。</p>
       </div>
     </main>
 
@@ -62,8 +70,8 @@
           <h2>证书</h2>
           <div class="item">
             <div><strong><span id="cert-name"></span><span id="cert-state" class="badge"></span></strong><small id="cert-note"></small></div>
-            <div class="actions">
-              <button id="cert-trust" class="button" type="button">信任证书</button>
+            <div class="actions" id="cert-actions">
+              <button id="cert-install" class="button" type="button">安装</button>
               <button id="cert-own" class="button" type="button">换成专属证书</button>
               <button id="cert-drop" class="button" type="button">卸载</button>
             </div>
@@ -92,7 +100,7 @@
           </div>
           <pre id="log" tabindex="0" hidden></pre>
         </section>
-        <p class="hint">1.1.0，转换部分基于 wx_channels_download v261123。按原作者的许可，不能收费分发。</p>
+        <p class="hint">1.2.0，转换部分基于 wx_channels_download v261123。按原作者的许可，不能收费分发。</p>
       </div>
     </main>
 
@@ -101,6 +109,11 @@
       <div class="qrcode"><img id="qrcode" alt="登录二维码" width="220" height="220" hidden /></div>
       <p id="login-hint" role="status"></p>
       <button id="login-cancel" class="button" type="button">取消</button>
+    </dialog>
+    <dialog id="confirm">
+      <h2>卸载证书？</h2>
+      <p id="confirm-text"></p>
+      <div class="actions"><button id="confirm-no" class="button" type="button">取消</button><button id="confirm-yes" class="button danger" type="button">卸载</button></div>
     </dialog>
     <p id="toast" role="status"></p>
 

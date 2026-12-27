@@ -125,7 +125,6 @@ function showSettings(on) {
   $('settings').hidden = !on;
   $('history').hidden = on;
   $('settings-open').setAttribute('aria-pressed', on);
-  if (on) refreshNetwork().catch((error) => toast(error.message));
 }
 $('settings-open').onclick = () => showSettings($('settings').hidden);
 $('settings-close').onclick = () => showSettings(false);
@@ -140,18 +139,21 @@ function badge(element, good, text) {
   element.textContent = text;
   element.className = `badge ${good ? 'good' : 'bad'}`;
 }
+let certificate;
 async function refreshNetwork() {
   $('certificate').hidden = $('proxy').hidden = !ready;
   if (!ready) return;
-  const { certificate, system_proxy: proxy } = (await request('GET', '/api/proxy/status')).data;
+  const status = (await request('GET', '/api/proxy/status')).data;
+  const proxy = status.system_proxy;
+  certificate = status.certificate;
   const [name, note] = CERTIFICATES[certificate.source] ?? [certificate.name, ''];
   const expiry = new Date(certificate.detail.not_after);
-  $('cert-name').textContent = name;
-  $('cert-note').textContent = `${note}。${expiry.getFullYear()} 年 ${expiry.getMonth() + 1} 月到期`;
-  badge($('cert-state'), certificate.trusted, certificate.trusted ? '已信任' : '未信任');
-  $('cert-trust').hidden = certificate.trusted;
-  $('cert-own').hidden = certificate.source === 'generated';
-  $('cert-drop').hidden = certificate.source !== 'generated';
+  $('cert-name').textContent = certificate.trusted ? name : '还没有安装证书';
+  $('cert-note').textContent = certificate.trusted ? `${note}。${expiry.getFullYear()} 年 ${expiry.getMonth() + 1} 月到期` : '不安装就换不了链接。会生成一张只有这台电脑有的证书';
+  badge($('cert-state'), certificate.trusted, certificate.trusted ? '已安装' : '未安装');
+  $('cert-install').hidden = certificate.trusted;
+  $('cert-own').hidden = !certificate.trusted || certificate.source === 'generated';
+  $('cert-drop').hidden = !certificate.trusted;
 
   const { current, matched, enabled } = proxy;
   badge($('proxy-state'), matched, matched ? '已接管' : '未接管');
@@ -171,15 +173,25 @@ const network = (run) =>
       await refreshNetwork();
     }
   });
-$('cert-trust').onclick = network(() => request('POST', '/api/proxy/certificate/install'));
-$('cert-own').onclick = network(async () => {
+const installCertificate = network(async () => {
   toast('请在弹出的窗口里输入 Mac 密码');
-  await request('POST', '/app/certificate/own');
-  toast('已换成专属证书，请重新打开视频号页面');
+  // 专属证书已经生成过，只是没装上：直接安装
+  if (certificate.source === 'generated') await request('POST', '/api/proxy/certificate/install');
+  else await request('POST', '/app/certificate/own');
+  toast('证书已安装，请重新打开视频号页面');
 });
-$('cert-drop').onclick = network(async () => {
-  await request('DELETE', '/app/certificate/own');
-  toast('已卸载，请重新打开视频号页面');
+$('cert-install').onclick = $('cert-own').onclick = installCertificate;
+$('cert-drop').onclick = () => {
+  $('confirm-text').textContent =
+    '卸载后换不了链接，需要时可以重新安装。' + (certificate.source === 'mitmproxy' ? '这张证书是 mitmproxy 的，卸载后你电脑上的 mitmproxy 也要重新装证书才能用。' : '');
+  $('confirm').showModal();
+};
+$('confirm-no').onclick = () => $('confirm').close();
+$('confirm-yes').onclick = network(async () => {
+  $('confirm').close();
+  if (certificate.source === 'generated') await request('DELETE', '/app/certificate/own');
+  else await request('POST', '/api/proxy/certificate/uninstall_by_name', { name: certificate.name });
+  toast('证书已卸载');
 });
 $('proxy-take').onclick = network(() => request('POST', '/api/proxy/system/enable'));
 
@@ -198,6 +210,19 @@ $('log-copy').onclick = act(async () => {
 });
 $('folder').onclick = act(() => request('POST', '/app/folder'));
 
+/* 第一次使用的引导 */
+function renderSetup(channels) {
+  const steps = { cert: !!certificate?.trusted, account: accounts.some((a) => a.nickname), channels };
+  for (const [name, done] of Object.entries(steps)) $(`step-${name}`).classList.toggle('done', done);
+  // 视频号会偶尔断开，已经用过之后由左边单独提示，不再整页引导
+  const needed = ready && !!certificate && (!steps.cert || !steps.account);
+  $('setup').hidden = !needed;
+  if (needed) $('empty').hidden = $('records').hidden = $('clear').hidden = true;
+}
+$('step-cert').querySelector('button').onclick = installCertificate;
+$('step-account').querySelector('button').onclick = act(() => login('new'));
+$('step-channels').querySelector('button').onclick = act(() => request('POST', '/app/wechat'));
+
 /* 状态 */
 let ready = false;
 $('power').onchange = act(async () => {
@@ -214,7 +239,7 @@ async function refresh() {
   const { running, reply } = state;
   if (ready !== state.ready) {
     ready = state.ready;
-    if (!$('settings').hidden) refreshNetwork().catch(() => {});
+    await refreshNetwork().catch(() => {});
   }
   if (!$('power').disabled) $('power').checked = running;
   $('power-label').textContent = !running ? '已停止' : ready ? '运行中' : '正在启动…';
@@ -229,7 +254,10 @@ async function refresh() {
   document.querySelector(`[name=reply][value=${reply.reply}]`).checked = true;
   renderAccounts();
   renderRecords(reply.records ?? []);
+  renderSetup(state.channels);
   if (loginId) renderLogin();
 }
 refresh();
 setInterval(() => refresh().catch(() => {}), 1500);
+// 证书和代理可能在软件外面被改，隔一会儿查一次
+setInterval(() => refreshNetwork().catch(() => {}), 10000);

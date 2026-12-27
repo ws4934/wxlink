@@ -3,6 +3,7 @@ package main
 
 import (
 	_ "embed"
+	"errors"
 	"log"
 	"os"
 	"os/exec"
@@ -24,6 +25,15 @@ var defaultConfig []byte
 //go:embed tray.png
 var trayIcon []byte
 
+// openWeChat falls back to the download page when WeChat is not installed.
+func openWeChat() error {
+	if exec.Command("open", "-b", "com.tencent.xinWeChat").Run() == nil {
+		return nil
+	}
+	exec.Command("open", "https://mac.weixin.qq.com/").Run()
+	return errors.New("这台电脑没有装微信，已打开下载页面")
+}
+
 func main() {
 	support, err := os.UserConfigDir()
 	if err != nil {
@@ -33,17 +43,14 @@ func main() {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		log.Fatal(err)
 	}
-	config := filepath.Join(dir, "config.yaml")
-	if _, err := os.Stat(config); os.IsNotExist(err) {
-		if err := os.WriteFile(config, defaultConfig, 0o600); err != nil {
-			log.Fatal(err)
-		}
+	if err := prepareConfig(filepath.Join(dir, "config.yaml"), defaultConfig); err != nil {
+		log.Fatal(err)
 	}
 	executable, err := os.Executable()
 	if err != nil {
 		log.Fatal(err)
 	}
-	tool := &Tool{bin: filepath.Join(filepath.Dir(executable), "wx_video_download"), dir: dir, restoreProxy: disableOwnProxy}
+	tool := &Tool{bin: filepath.Join(filepath.Dir(executable), "wx_video_download"), dir: dir, ports: []string{"2022", "2023"}, restoreProxy: disableOwnProxy}
 
 	var app *application.App
 	var window *application.WebviewWindow
@@ -55,7 +62,7 @@ func main() {
 		Name: name,
 		Assets: application.AssetOptions{Handler: newHandler(tool, toolURL, System{
 			Copy:       func(text string) bool { return app.Clipboard.SetText(text) },
-			OpenWeChat: func() error { return exec.Command("open", "-a", "WeChat").Run() },
+			OpenWeChat: openWeChat,
 			OpenFolder: func() error { return exec.Command("open", dir).Run() },
 			Autostart: func() bool {
 				on, _ := app.Autostart.IsEnabled()

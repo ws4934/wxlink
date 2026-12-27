@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
+	"regexp"
 	"time"
 )
 
@@ -57,4 +59,20 @@ func dropOwnCertificate(toolURL string) error {
 		return errors.New("证书没有卸载")
 	}
 	return callTool(toolURL+"/api/proxy/config", map[string]any{"values": sharedCertificate, "restart": true})
+}
+
+var autoInstall = regexp.MustCompile(`(?i)(skipInstallRootCert:\s*)false`)
+
+// prepareConfig writes the first config and keeps the tool from installing its
+// built-in certificate by itself: everyone has its private key. The app asks
+// the user to install a certificate of their own instead.
+func prepareConfig(file string, defaults []byte) error {
+	raw, err := os.ReadFile(file)
+	if os.IsNotExist(err) {
+		raw, err = defaults, nil
+	}
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(file, autoInstall.ReplaceAll(raw, []byte("${1}true")), 0o600)
 }

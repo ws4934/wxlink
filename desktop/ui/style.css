@@ -76,6 +76,15 @@ main header { display: flex; align-items: center; justify-content: space-between
 .error:empty { display: none; }
 .actions { display: flex; gap: 6px; }
 #empty { margin: auto; padding: 0 20px 60px; max-width: 380px; }
+#setup { margin: auto; width: 100%; max-width: 480px; padding: 0 20px 60px; }
+#setup > .desc { font-size: 17px; font-weight: 600; margin-bottom: 6px; }
+#setup ol { counter-reset: step; }
+#setup li { counter-increment: step; display: flex; align-items: center; gap: 14px; padding: 14px 0; border-top: 1px solid var(--line); }
+#setup li > span { flex: 1; }
+#setup li::before { content: counter(step); flex: none; display: grid; place-items: center; width: 26px; height: 26px; border-radius: 50%; background: var(--raise); font-weight: 600; }
+#setup .done::before { content: '✓'; background: var(--ok); color: var(--canvas); }
+#setup .done { color: var(--muted); }
+#setup .done .button, #setup .done small { display: none; }
 #empty .meta { display: block; margin-top: 4px; font-size: 13px; text-wrap: pretty; }
 
 .groups { flex: 1; overflow-y: auto; display: grid; align-content: start; gap: 26px; padding: 4px 20px 28px; }
@@ -108,6 +117,10 @@ dialog h2 { font-size: 15px; font-weight: 600; color: var(--ink); }
 .qrcode { width: 220px; height: 220px; margin: 16px auto; border-radius: 10px; overflow: hidden; background: var(--raise); }
 .qrcode img { display: block; }
 #login-hint { margin-bottom: 16px; color: var(--muted); }
+#confirm p { margin: 10px 0 18px; color: var(--muted); text-wrap: pretty; }
+#confirm .actions { justify-content: center; }
+.danger { background: var(--bad); color: var(--canvas); }
+.danger:hover { background: var(--bad); }
 #toast { position: fixed; left: calc(50% + 126px); bottom: 20px; translate: -50% 8px; padding: 7px 14px; border-radius: 9px; background: var(--ink); color: var(--canvas); font-weight: 500; opacity: 0; pointer-events: none; transition: opacity 160ms var(--ease), translate 160ms var(--ease); }
 #toast.shown { opacity: 1; translate: -50% 0; }
 @media (prefers-reduced-motion: reduce) { *, *::before { transition: none !important; } }
