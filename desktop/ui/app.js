@@ -4,7 +4,7 @@ const clone = (id) => $(id).content.firstElementChild.cloneNode(true);
 async function request(method, path, body) {
   const response = await fetch(path, { method, body: body === undefined ? undefined : JSON.stringify(body) });
   const text = await response.text();
-  if (!response.ok) throw new Error(text ? (text.startsWith('{') ? JSON.parse(text).error : text.trim()) : '操作失败，请重试');
+  if (!response.ok) throw new Error(text ? (text.startsWith('{') ? (JSON.parse(text).error ?? JSON.parse(text).msg) : text.trim()) : '操作失败，请重试');
   if (!text) return undefined;
   const data = JSON.parse(text);
   if (data.code) throw new Error(data.msg); // 转换工具出错时也返回 200
@@ -12,18 +12,18 @@ async function request(method, path, body) {
 }
 
 let toastTimer;
-function toast(text) {
+function toast(text, failed = false) {
   $('toast').textContent = text;
-  $('toast').classList.add('shown');
+  $('toast').className = failed ? 'shown failed' : 'shown';
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => $('toast').classList.remove('shown'), 1800);
+  toastTimer = setTimeout(() => $('toast').classList.remove('shown'), failed ? 6000 : 1800);
 }
 // 所有操作统一在这里提示错误，并立即刷新界面
 const act = (run) => async (event) => {
   try {
     await run(event);
   } catch (error) {
-    toast(error.message);
+    toast(error.message, true);
   }
   refresh();
 };
@@ -156,6 +156,7 @@ function badge(element, good, text) {
 let certificate;
 async function refreshNetwork() {
   $('certificate').hidden = $('proxy').hidden = !ready;
+  $('settings-state').textContent = '';
   if (!ready) return;
   const status = (await request('GET', '/api/proxy/status')).data;
   const proxy = status.system_proxy;
@@ -175,6 +176,7 @@ async function refreshNetwork() {
     ? `${current.device} · ${current.hostname}:${current.port}`
     : enabled && current ? `被其他软件改成了 ${current.hostname}:${current.port}，现在换不了链接` : '系统代理是关闭的，现在换不了链接';
   $('proxy-take').hidden = matched;
+  $('settings-state').textContent = !certificate.trusted ? '缺少证书' : !matched ? '代理未接管' : '';
 }
 // 操作期间按钮不可点，结束后重新读取状态
 const network = (run) =>
@@ -253,20 +255,22 @@ function renderWeCom(w) {
   $('nav-wecom').hidden = !w.installed && !w.backup;
   $('wecom-state').textContent = busy ? '处理中' : w.error ? '出错' : !prepared ? '待设置' : w.listening ? '监听中' : '未监听';
   $('wecom-state').className = !busy && w.error ? 'error' : '';
-  $('wecom-error').hidden = busy || !w.error;
+  $('wecom-error').hidden = !w.error;
   $('wecom-error').textContent = w.error;
   $('wecom-progress').textContent = busy ? w.progress || '处理中…' : '';
 
   $('wecom-setup').hidden = !w.installed || prepared;
   for (const [name, done] of Object.entries(steps)) {
     $(`step-${name}`).classList.toggle('done', done);
-    $(`step-${name}`).querySelector('button').disabled = busy;
   }
+
+  // 没有密钥时会反复自动扫描，期间仍然要能开权限、关监听
+  for (const name of ['sign', 'key']) $(`step-${name}`).querySelector('button').disabled = busy;
 
   $('wecom-listen-item').hidden = !hasKey && !w.listening;
   $('wecom-dry-item').hidden = !hasKey;
   $('wecom-listen').checked = w.listening;
-  $('wecom-listen').disabled = busy;
+  $('wecom-listen').disabled = busy && !w.listening;
   $('wecom-listen-note').textContent = w.running
     ? `收到单聊里的视频号卡片，自动回复${w.reply_mode === 'public' ? '公网直链' : '短链'}。企业微信窗口不要最小化`
     : '企业微信没有运行，打开后才能回复';

@@ -57,7 +57,7 @@ input:disabled { opacity: 0.5; }
 
 .connected { display: flex; align-items: center; gap: 8px; margin-top: 6px; }
 .connected::before { content: ''; width: 8px; height: 8px; border-radius: 50%; background: var(--ok); }
-.notice { margin-top: 8px; display: grid; gap: 10px; justify-items: start; padding: 12px; border-radius: 10px; background: var(--bad-wash); }
+.notice { overflow-wrap: anywhere; margin-top: 8px; display: grid; gap: 10px; justify-items: start; padding: 12px; border-radius: 10px; background: var(--bad-wash); }
 .notice .button { background: light-dark(#fff, oklch(0.4 0.04 35)); }
 #accounts { margin-top: 6px; display: grid; gap: 2px; }
 #accounts li { display: flex; align-items: center; gap: 10px; min-height: 44px; }
@@ -85,7 +85,7 @@ main header { display: flex; align-items: center; justify-content: space-between
 .body { flex: 1; min-width: 0; }
 .desc { font-weight: 500; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
 .meta { display: flex; flex-wrap: wrap; gap: 0 10px; font-size: 12px; color: var(--muted); }
-.error { font-size: 12px; color: var(--bad); }
+.error { font-size: 12px; color: var(--bad); overflow-wrap: anywhere; }
 .error:empty { display: none; }
 .actions { display: flex; gap: 6px; }
 .title { font-size: 17px; font-weight: 600; }
@@ -146,5 +146,7 @@ dialog h2 { font-size: 15px; font-weight: 600; color: var(--ink); }
 .danger { background: var(--bad); color: var(--canvas); }
 .danger:hover { background: var(--bad); }
 #toast { position: fixed; left: calc(50% + 126px); bottom: 20px; translate: -50% 8px; padding: 7px 14px; border-radius: 9px; background: var(--ink); color: var(--canvas); font-weight: 500; opacity: 0; pointer-events: none; transition: opacity 160ms var(--ease), translate 160ms var(--ease); }
+#toast { width: max-content; max-width: calc(100vw - 292px); }
+#toast.failed { background: var(--bad); }
 #toast.shown { opacity: 1; translate: -50% 0; }
 @media (prefers-reduced-motion: reduce) { *, *::before { transition: none !important; } }

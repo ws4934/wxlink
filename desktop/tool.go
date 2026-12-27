@@ -53,6 +53,7 @@ func (t *Tool) Start() error {
 	}
 	log, err := os.Create(filepath.Join(t.dir, "tool.log"))
 	if err != nil {
+		t.err = err.Error()
 		return err
 	}
 	defer log.Close()
@@ -71,7 +72,7 @@ func (t *Tool) Start() error {
 		t.mu.Lock()
 		if t.cmd == cmd { // 不是用户主动停的
 			t.cmd = nil
-			t.err = "转换工具意外退出，日志在 " + filepath.Join(t.dir, "tool.log")
+			t.err = "转换工具意外退出，原因可以在「设置」的运行日志里查看"
 		}
 		t.mu.Unlock()
 		os.Remove(t.pidFile())

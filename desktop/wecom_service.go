@@ -80,6 +80,7 @@ type WeComService struct {
 	busy      string
 	progress  string
 	lastErr   string
+	tickErr   string // the part of lastErr that came from listening
 	cancel    context.CancelFunc
 	wg        sync.WaitGroup
 	http      *http.Client
@@ -169,7 +170,6 @@ func (s *WeComService) ScanKeys() error {
 	}
 	s.busy = "scan"
 	s.progress = "准备扫描企业微信内存…"
-	s.lastErr = ""
 	s.mu.Unlock()
 	go func() {
 		defer func() {
@@ -201,6 +201,7 @@ func (s *WeComService) ScanKeys() error {
 		s.mu.Lock()
 		s.keys = keys
 		s.progress = ""
+		s.lastErr = ""
 		s.mu.Unlock()
 		s.logEvent("keys found")
 	}()
@@ -358,6 +359,7 @@ func (s *WeComService) SetListening(on bool) {
 		if cancel != nil {
 			cancel()
 		}
+		s.reportTick(nil)
 		return
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -389,6 +391,25 @@ func (s *WeComService) ClearRecords() {
 	s.mu.Unlock()
 }
 
+var errWeComNoKey = errors.New("还没有可用的密钥，正在尝试从企业微信内存获取")
+
+// reportTick shows a listening error until listening works again. A missing key
+// is left to the scan, which knows the actual reason.
+func (s *WeComService) reportTick(err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	switch {
+	case errors.Is(err, errWeComNoKey):
+	case err != nil:
+		s.lastErr, s.tickErr = err.Error(), err.Error()
+	case s.tickErr != "":
+		if s.lastErr == s.tickErr {
+			s.lastErr = ""
+		}
+		s.tickErr = ""
+	}
+}
+
 func (s *WeComService) loop(ctx context.Context) {
 	// initialize watermark to the newest LID on first run
 	s.mu.Lock()
@@ -406,8 +427,9 @@ func (s *WeComService) loop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			if err := s.tick(ctx, false); err != nil {
-				s.setErr(err.Error())
+			err := s.tick(ctx, false)
+			s.reportTick(err)
+			if err != nil {
 				s.logEvent("tick: %v", err)
 			}
 		}
@@ -637,7 +659,7 @@ func (s *WeComService) tick(ctx context.Context, initOnly bool) error {
 		if idle {
 			_ = s.ScanKeys()
 		}
-		return errors.New("还没有可用的密钥，正在尝试从企业微信内存获取")
+		return errWeComNoKey
 	}
 	// Skip the expensive decrypt+query when neither Info.db nor its WAL changed.
 	mainStamp, _ := wecomFileStamp(infoPath)
@@ -676,10 +698,19 @@ func (s *WeComService) tick(ctx context.Context, initOnly bool) error {
 	after := s.state.LastLID
 	s.mu.Unlock()
 	msgs, err := wecomQueryNewMessages(snapshot, after)
-	if err != nil || len(msgs) == 0 {
+	var convs map[int64]wecomConversation
+	if err == nil && len(msgs) > 0 {
+		convs, err = wecomQueryConversations(snapshot)
+	}
+	if err != nil {
+		s.mu.Lock()
+		s.hasStamp = false // read the same messages again next time
+		s.mu.Unlock()
 		return err
 	}
-	convs, _ := wecomQueryConversations(snapshot)
+	if len(msgs) == 0 {
+		return nil
+	}
 	selfUID := wecomQuerySelfUID(snapshot)
 	pid, _ := wecomFindPID()
 	for _, m := range msgs {
