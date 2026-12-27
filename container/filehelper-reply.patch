@@ -22,10 +22,10 @@ index 591386a..b58eedf 100644
  }
 diff --git a/internal/api/filehelper_reply.go b/internal/api/filehelper_reply.go
 new file mode 100644
-index 0000000..41a63a8
+index 0000000..cbe9e0b
 --- /dev/null
 +++ b/internal/api/filehelper_reply.go
-@@ -0,0 +1,372 @@
+@@ -0,0 +1,420 @@
 +package api
 +
 +import (
@@ -52,8 +52,13 @@ index 0000000..41a63a8
 +const (
 +	reply_max_records = 200
 +	reply_login_limit = 10 * time.Minute
++	reply_resume_age  = 30 * time.Minute
 +	reply_parser_url  = "https://sph.allconning.com/api/fetch_video_profile"
 +)
++
++// err_not_ready means the Channels page is not connected (yet). Right after a
++// start it usually reconnects within seconds, so it is worth waiting for.
++var err_not_ready = errors.New("电脑微信里没有打开视频号页面")
 +
 +// reply_service answers Channels cards forwarded to the file transfer helper
 +// with their share link, for any number of WeChat accounts.
@@ -65,6 +70,7 @@ index 0000000..41a63a8
 +	state    reply_state
 +	fetch    func(object_id string) (string, error)
 +	public   func(share_url string) (string, error)
++	patience time.Duration // how long to wait for the Channels page
 +}
 +
 +type reply_account struct {
@@ -81,21 +87,24 @@ index 0000000..41a63a8
 +	Records []reply_record `json:"records"`
 +}
 +
++// reply_record without a link or an error is still being worked on.
 +type reply_record struct {
-+	Time     int64  `json:"time"`
-+	Account  string `json:"account"`
-+	ObjectID string `json:"object_id"`
-+	Nickname string `json:"nickname"`
-+	Desc     string `json:"desc"`
-+	Cover    string `json:"cover"`
-+	Link     string `json:"link"`
-+	Error    string `json:"error"`
++	MsgID     string `json:"msg_id"`
++	AccountID string `json:"account_id"`
++	Time      int64  `json:"time"`
++	Account   string `json:"account"`
++	ObjectID  string `json:"object_id"`
++	Nickname  string `json:"nickname"`
++	Desc      string `json:"desc"`
++	Cover     string `json:"cover"`
++	Link      string `json:"link"`
++	Error     string `json:"error"`
 +}
 +
 +func new_reply_service(dir string, logger *zerolog.Logger) *reply_service {
 +	s := &reply_service{
 +		dir: dir, logger: logger, accounts: map[string]*reply_account{},
-+		state: reply_state{Reply: "short"}, fetch: fetch_share_url, public: fetch_public_url,
++		state: reply_state{Reply: "short"}, fetch: fetch_share_url, public: fetch_public_url, patience: 20 * time.Second,
 +	}
 +	if raw, err := os.ReadFile(s.state_file()); err == nil {
 +		if err := json.Unmarshal(raw, &s.state); err != nil {
@@ -179,6 +188,7 @@ index 0000000..41a63a8
 +}
 +
 +func (s *reply_service) receive(a *reply_account) {
++	s.resume(a, a.client.SendText)
 +	for ; !s.removed(a); time.Sleep(time.Second) {
 +		status, err := a.client.WaitSyncCheck()
 +		if err != nil {
@@ -220,35 +230,73 @@ index 0000000..41a63a8
 +		a.seen[id] = true
 +
 +		s.mu.Lock()
-+		paused, kind := s.state.Paused, s.state.Reply
++		paused := s.state.Paused
 +		s.mu.Unlock()
 +		if paused {
 +			continue
 +		}
 +		nickname, _ := a.client.Profile()
-+		record := reply_record{Time: time.Now().UnixMilli(), Account: nickname, ObjectID: card.ObjectID,
-+			Nickname: card.Nickname, Desc: card.Desc, Cover: card.ThumbURL}
-+		record.Link, err = s.fetch(card.ObjectID)
-+		text := record.Link
-+		if err == nil && kind == "public" {
-+			if public, err := s.public(record.Link); err == nil {
-+				text = public
-+			}
-+		}
-+		if err != nil {
-+			record.Error = err.Error()
-+			text = "转换失败：" + record.Error
-+		}
-+		if err := send(text); err != nil {
-+			record.Error = "没能回复到聊天：" + err.Error()
-+		}
++		record := reply_record{MsgID: id, AccountID: a.id, Time: time.Now().UnixMilli(), Account: nickname,
++			ObjectID: card.ObjectID, Nickname: card.Nickname, Desc: card.Desc, Cover: card.ThumbURL}
 +		s.update(func(state *reply_state) {
 +			state.Records = append([]reply_record{record}, state.Records...)
 +			if len(state.Records) > reply_max_records {
 +				state.Records = state.Records[:reply_max_records]
 +			}
 +		})
++		s.answer(record, send)
 +	}
++}
++
++// resume answers cards that were interrupted by the last shutdown.
++func (s *reply_service) resume(a *reply_account, send func(string) error) {
++	s.mu.Lock()
++	records := append([]reply_record{}, s.state.Records...)
++	s.mu.Unlock()
++	for _, record := range records {
++		if record.AccountID == a.id && record.Link == "" && record.Error == "" {
++			if time.Since(time.UnixMilli(record.Time)) < reply_resume_age {
++				s.answer(record, send)
++			} else {
++				s.finish(record, "", "软件关闭前没来得及转换")
++			}
++		}
++	}
++}
++
++func (s *reply_service) answer(record reply_record, send func(string) error) {
++	link, err := s.fetch(record.ObjectID)
++	for deadline := time.Now().Add(s.patience); errors.Is(err, err_not_ready) && time.Now().Before(deadline); {
++		time.Sleep(time.Second)
++		link, err = s.fetch(record.ObjectID)
++	}
++	s.mu.Lock()
++	kind := s.state.Reply
++	s.mu.Unlock()
++	text, failure := link, ""
++	if err == nil && kind == "public" {
++		if public, err := s.public(link); err == nil {
++			text = public
++		}
++	}
++	if err != nil {
++		failure = err.Error()
++		text = "转换失败：" + failure
++	}
++	if err := send(text); err != nil {
++		failure = "没能回复到聊天：" + err.Error()
++	}
++	s.finish(record, link, failure)
++}
++
++func (s *reply_service) finish(record reply_record, link, failure string) {
++	s.update(func(state *reply_state) {
++		for i := range state.Records {
++			if state.Records[i].MsgID == record.MsgID && state.Records[i].AccountID == record.AccountID {
++				state.Records[i].Link, state.Records[i].Error = link, failure
++			}
++		}
++	})
 +}
 +
 +func (s *reply_service) update(change func(*reply_state)) {
@@ -346,8 +394,8 @@ index 0000000..41a63a8
 +	}
 +	raw, err := channels.FetchChannelsFeedShareUrl(object_id)
 +	if err != nil {
-+		if strings.Contains(err.Error(), "initialize the client socket") {
-+			return "", errors.New("电脑微信里没有打开视频号页面")
++		if strings.Contains(err.Error(), "initialize the client socket") || strings.Contains(err.Error(), "runtime is not initialized") {
++			return "", err_not_ready
 +		}
 +		return "", err
 +	}
@@ -400,10 +448,10 @@ index 0000000..41a63a8
 +}
 diff --git a/internal/api/filehelper_reply_test.go b/internal/api/filehelper_reply_test.go
 new file mode 100644
-index 0000000..f6af8ae
+index 0000000..1052a52
 --- /dev/null
 +++ b/internal/api/filehelper_reply_test.go
-@@ -0,0 +1,82 @@
+@@ -0,0 +1,122 @@
 +package api
 +
 +import (
@@ -412,6 +460,7 @@ index 0000000..f6af8ae
 +	"net/http/httptest"
 +	"strings"
 +	"testing"
++	"time"
 +
 +	"github.com/gin-gonic/gin"
 +	"github.com/rs/zerolog"
@@ -422,6 +471,7 @@ index 0000000..f6af8ae
 +	s := new_reply_service(t.TempDir(), &logger)
 +	s.fetch = func(id string) (string, error) { return "https://weixin.qq.com/sph/S" + id, nil }
 +	s.public = func(link string) (string, error) { return "https://finder.video.qq.com/" + link[len(link)-1:], nil }
++	s.patience = 0
 +	return s, s.add("1")
 +}
 +
@@ -451,6 +501,44 @@ index 0000000..f6af8ae
 +	records := new_reply_service(s.dir, s.logger).state.Records // survives a restart
 +	if len(records) != 3 || records[0].Error != "没连上" || records[2].Desc != "标题" || records[1].Link != "https://weixin.qq.com/sph/S3" {
 +		t.Fatalf("unexpected records: %+v", records)
++	}
++}
++
++func TestReplyWaitsForChannelsPage(t *testing.T) {
++	s, a := new_test_reply(t)
++	s.patience = 5 * time.Second
++	attempts := 0
++	s.fetch = func(string) (string, error) {
++		if attempts++; attempts < 3 {
++			return "", err_not_ready
++		}
++		return "https://weixin.qq.com/sph/Late", nil
++	}
++	var sent []string
++	s.handle(a, []map[string]interface{}{card("a", "filehelper", "1")}, func(text string) error { sent = append(sent, text); return nil })
++	if len(sent) != 1 || sent[0] != "https://weixin.qq.com/sph/Late" {
++		t.Fatalf("got %v", sent)
++	}
++}
++
++func TestInterruptedCardIsAnsweredAfterRestart(t *testing.T) {
++	s, a := new_test_reply(t)
++	s.update(func(state *reply_state) {
++		state.Records = []reply_record{
++			{MsgID: "new", AccountID: "1", ObjectID: "7", Time: time.Now().UnixMilli()},
++			{MsgID: "other", AccountID: "2", ObjectID: "8", Time: time.Now().UnixMilli()},
++			{MsgID: "old", AccountID: "1", ObjectID: "9", Time: time.Now().Add(-time.Hour).UnixMilli()},
++		}
++	})
++	var sent []string
++	send := func(text string) error { sent = append(sent, text); return nil }
++	s.resume(a, send)
++	s.resume(a, send) // nothing left to do
++	if len(sent) != 1 || sent[0] != "https://weixin.qq.com/sph/S7" {
++		t.Fatalf("got %v", sent)
++	}
++	if r := s.state.Records; r[0].Link == "" || r[1].Link+r[1].Error != "" || r[2].Error == "" {
++		t.Fatalf("unexpected records: %+v", r)
 +	}
 +}
 +

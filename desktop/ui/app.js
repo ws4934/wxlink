@@ -92,6 +92,7 @@ function createRecord(record) {
   item.querySelector('.from').textContent = `来自 ${record.account}`;
   item.querySelector('time').textContent = formatTime(record.time);
   item.querySelector('.error').textContent = record.error;
+  item.querySelector('.pending').hidden = !!(record.link || record.error);
   item.querySelector('.actions').hidden = !record.link;
   for (const button of item.querySelectorAll('[data-kind]')) {
     button.onclick = act(async () => {
