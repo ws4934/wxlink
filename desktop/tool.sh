@@ -17,7 +17,7 @@ build() {
   src="$(mktemp -d)"
   git -c advice.detachedHead=false clone -q --depth 1 --branch "$1" "$repo" "$src" &&
     git -C "$src" apply "$PWD/tool.patch" &&
-    (cd "$src" && GOFLAGS=-mod=mod go test ./internal/api ./pkg/filehelper) &&
+    (cd "$src" && GOFLAGS=-mod=mod go test ./internal/api ./pkg/filehelper ./pkg/scraper/wxchannels) &&
     GOFLAGS=-mod=mod CGO_ENABLED=1 bash "$src/build/build-go.sh" -trimpath \
       -tags "embed_inject,sqlite_only,embed_frontend_inject" -ldflags "-s -w -X main.Mode=release" -o "$out.new" &&
     mv "$out.new" "$out" && stamp "$1" > "$out.stamp" || result=1

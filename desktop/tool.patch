@@ -973,15 +973,11 @@ index cffb946..9551077 100644
  					Str("hostname", hostname).
 diff --git a/pkg/scraper/wxchannels/preview.go b/pkg/scraper/wxchannels/preview.go
 new file mode 100644
-index 0000000..f7fab2e
+index 0000000..85bc483
 --- /dev/null
 +++ b/pkg/scraper/wxchannels/preview.go
-@@ -0,0 +1,82 @@
+@@ -0,0 +1,64 @@
 +package wxchannels
-+
-+// Capture the feed data of finder-preview pages opened inside WeChat/WeCom so
-+// the desktop app can record the unencrypted direct video URL (eid + token
-+// preview page calls get_feed_info with baseReq.generalToken + exportId).
 +
 +import (
 +	"encoding/json"
@@ -990,7 +986,8 @@ index 0000000..f7fab2e
 +	"github.com/ltaoo/echo"
 +)
 +
-+// PreviewFeed is the subset of a finder-preview feed used by the desktop app.
++// PreviewFeed is a video opened from a card in WeCom. WeCom shows it on the
++// public preview page, whose data already contains an unencrypted video link.
 +type PreviewFeed struct {
 +	ExportID string
 +	Nickname string
@@ -999,63 +996,79 @@ index 0000000..f7fab2e
 +	VideoURL string
 +}
 +
-+// OnPreviewFeed is called whenever a finder-preview feed response is observed.
++// OnPreviewFeed receives every video opened in WeCom. Set it before the proxy starts.
 +var OnPreviewFeed func(PreviewFeed)
 +
 +func new_preview_plugin() *echo.Plugin {
 +	return &echo.Plugin{
 +		Match: "channels.weixin.qq.com",
 +		OnResponse: func(ctx *echo.Context) {
-+			path := ctx.Req.URL.Path
-+			if !strings.Contains(path, "/finder-preview/") || !strings.Contains(path, "get_feed_info") {
++			from_wecom := strings.Contains(strings.ToLower(ctx.Req.Header.Get("User-Agent")), "wxwork")
++			if OnPreviewFeed == nil || !from_wecom || ctx.Req.URL.Path != "/finder-preview/api/feed/get_feed_info" {
 +				return
 +			}
 +			body, err := ctx.GetResponseBody()
-+			if err != nil || body == "" {
++			if err != nil {
 +				return
 +			}
-+			var resp struct {
-+				Data struct {
-+					FeedInfo struct {
-+						Description   string `json:"description"`
-+						CoverURL      string `json:"coverUrl"`
-+						VideoURL      string `json:"videoUrl"`
-+						H264VideoInfo struct {
-+							VideoURL string `json:"videoUrl"`
-+						} `json:"h264VideoInfo"`
-+						H265VideoInfo struct {
-+							VideoURL string `json:"videoUrl"`
-+						} `json:"h265VideoInfo"`
-+					} `json:"feedInfo"`
-+					AuthorInfo struct {
-+						Nickname string `json:"nickname"`
-+					} `json:"authorInfo"`
-+					SceneInfo struct {
-+						DynamicExportID string `json:"dynamicExportId"`
-+					} `json:"sceneInfo"`
-+				} `json:"data"`
-+			}
-+			if json.Unmarshal([]byte(body), &resp) != nil {
-+				return
-+			}
-+			fi := resp.Data.FeedInfo
-+			video := fi.VideoURL
-+			if video == "" {
-+				video = fi.H264VideoInfo.VideoURL
-+			}
-+			if video == "" {
-+				video = fi.H265VideoInfo.VideoURL
-+			}
-+			exportID := resp.Data.SceneInfo.DynamicExportID
-+			if exportID == "" {
-+				exportID = ctx.Req.URL.Query().Get("eid")
-+			}
-+			if exportID == "" || (fi.Description == "" && video == "") {
-+				return
-+			}
-+			if OnPreviewFeed != nil {
-+				OnPreviewFeed(PreviewFeed{ExportID: exportID, Nickname: resp.Data.AuthorInfo.Nickname, Desc: fi.Description, Cover: fi.CoverURL, VideoURL: video})
++			if feed, ok := parse_preview_feed([]byte(body)); ok {
++				go OnPreviewFeed(feed)
 +			}
 +		},
++	}
++}
++
++func parse_preview_feed(body []byte) (PreviewFeed, bool) {
++	var result struct {
++		Data struct {
++			AuthorInfo struct {
++				Nickname string `json:"nickname"`
++			} `json:"authorInfo"`
++			FeedInfo struct {
++				Description string `json:"description"`
++				CoverURL    string `json:"coverUrl"`
++				VideoURL    string `json:"videoUrl"`
++			} `json:"feedInfo"`
++			SceneInfo struct {
++				DynamicExportID string `json:"dynamicExportId"`
++			} `json:"sceneInfo"`
++		} `json:"data"`
++	}
++	if json.Unmarshal(body, &result) != nil || result.Data.SceneInfo.DynamicExportID == "" {
++		return PreviewFeed{}, false
++	}
++	d := result.Data
++	return PreviewFeed{ExportID: d.SceneInfo.DynamicExportID, Nickname: d.AuthorInfo.Nickname,
++		Desc: d.FeedInfo.Description, Cover: d.FeedInfo.CoverURL, VideoURL: d.FeedInfo.VideoURL}, true
++}
+diff --git a/pkg/scraper/wxchannels/preview_test.go b/pkg/scraper/wxchannels/preview_test.go
+new file mode 100644
+index 0000000..090e00b
+--- /dev/null
++++ b/pkg/scraper/wxchannels/preview_test.go
+@@ -0,0 +1,25 @@
++package wxchannels
++
++import "testing"
++
++func TestParsePreviewFeed(t *testing.T) {
++	feed, ok := parse_preview_feed([]byte(`{"data":{"authorInfo":{"nickname":"作者"},"feedInfo":{"description":"标题","coverUrl":"https://c","videoUrl":"https://v"},"sceneInfo":{"dynamicExportId":"export/X"},"errMsg":{"type":0}},"errCode":0}`))
++	if !ok || feed != (PreviewFeed{ExportID: "export/X", Nickname: "作者", Desc: "标题", Cover: "https://c", VideoURL: "https://v"}) {
++		t.Fatalf("got %+v, %v", feed, ok)
++	}
++	if _, ok := parse_preview_feed([]byte(`{"data":{"errMsg":{"type":2,"title":"此内容暂时无法播放"}},"errCode":0}`)); ok {
++		t.Fatal("an unavailable video was accepted")
++	}
++}
++
++func TestFailuresAreNotCached(t *testing.T) {
++	for resp, want := range map[string]bool{
++		`{"errCode":0,"data":{}}`:                         true,
++		`{"errCode":1011,"errMsg":"x is not a function"}`: false,
++		`oops`: false,
++	} {
++		if succeeded([]byte(resp)) != want {
++			t.Fatalf("%s: want %v", resp, want)
++		}
 +	}
 +}
