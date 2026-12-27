@@ -1,0 +1,27 @@
+# 本地开发工作区（只留本地）
+CLAUDE.md
+.claude/
+docs/
+.research/
+
+# IDE / 系统
+.idea/
+.DS_Store
+
+# 密钥
+.env
+.env.*
+proxy/
+
+# 用户数据 / 会话
+userdata/
+session/
+
+# 个人文档与导出
+*_article
+*.docx
+*.doc
+*.xlsx
+*.csv
+
+node_modules/
