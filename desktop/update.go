@@ -11,10 +11,11 @@ import (
 	"time"
 
 	"github.com/wailsapp/wails/v3/pkg/updater"
-	"github.com/wailsapp/wails/v3/pkg/updater/providers/github"
+	"github.com/wailsapp/wails/v3/pkg/updater/providers/endpoint"
 )
 
-const repository = "ws4934/wxlink"
+// Published by release.sh. Unlike the GitHub API, it has no hourly limit per IP.
+const manifestURL = "https://github.com/ws4934/wxlink/releases/latest/download/latest.json"
 
 //go:embed Info.plist
 var infoPlist string
@@ -44,7 +45,7 @@ type Updates struct {
 
 func (u *Updates) Start(engine *updater.Updater, onReady func(version string)) error {
 	// The default client gives up after 30 seconds, too short for the download.
-	source, err := github.New(github.Config{Repository: repository, HTTPClient: &http.Client{Timeout: 30 * time.Minute}})
+	source, err := endpoint.New(endpoint.Config{URL: manifestURL, HTTPClient: &http.Client{Timeout: 30 * time.Minute}})
 	if err != nil {
 		return err
 	}

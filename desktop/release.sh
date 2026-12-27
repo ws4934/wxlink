@@ -13,5 +13,8 @@ zip=build/wxlink-darwin-arm64.zip
 rm -f "$zip"
 # 压缩包里只能有软件本身，多出 __MACOSX 会更新失败
 ditto -c -k --norsrc --noextattr --keepParent "build/视频号转链接.app" "$zip"
+cat > build/latest.json <<JSON
+{"version": "$version", "artifacts": [{"platform": "darwin", "arch": "arm64", "url": "https://github.com/ws4934/wxlink/releases/download/v$version/wxlink-darwin-arm64.zip"}]}
+JSON
 git push origin main
-gh release create "v$version" "$zip" --repo ws4934/wxlink --target "$(git rev-parse HEAD)" --title "$version" --notes "$notes"
+gh release create "v$version" "$zip" build/latest.json --repo ws4934/wxlink --target "$(git rev-parse HEAD)" --title "$version" --notes "$notes"
