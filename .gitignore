@@ -2,10 +2,10 @@
 CLAUDE.md
 .claude/
 docs/
-.research/
 
 # IDE / 系统
 .idea/
+.openidea/
 .DS_Store
 
 # 密钥
@@ -24,11 +24,5 @@ session/
 *.xlsx
 *.csv
 
-node_modules/
-
-# 转换工具容器里的微信数据
-wechat-data/
-
-# 本地运行目录（程序、配置、登录数据）
-local/
+# 打包结果
 desktop/build/
