@@ -31,3 +31,4 @@ wechat-data/
 
 # 本地运行目录（程序、配置、登录数据）
 local/
+desktop/build/

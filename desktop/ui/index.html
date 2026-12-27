@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <title>视频号转链接</title>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <aside>
+      <label class="row power">
+        <span><strong id="power-label"></strong><small id="power-note"></small></span>
+        <input id="power" type="checkbox" role="switch" aria-labelledby="power-label" />
+      </label>
+
+      <section id="channels" class="notice" hidden>
+        <p>电脑微信里没有打开视频号，暂时换不了链接。打开后停在那个页面就行。</p>
+        <button id="open-wechat" class="button" type="button">打开微信</button>
+      </section>
+
+      <section>
+        <h2>微信账号</h2>
+        <ul id="accounts"></ul>
+        <button id="add" class="button wide" type="button">添加微信账号</button>
+      </section>
+
+      <section class="settings">
+        <h2>回复内容</h2>
+        <fieldset id="reply">
+          <legend>回复内容</legend>
+          <label><input type="radio" name="reply" value="short" /><span>短链</span></label>
+          <label title="由第三方网站解析，链接会过期"><input type="radio" name="reply" value="public" /><span>公网直链</span></label>
+        </fieldset>
+        <label class="row"><span id="autostart-label">开机启动</span><input id="autostart" type="checkbox" role="switch" aria-labelledby="autostart-label" /></label>
+      </section>
+    </aside>
+
+    <main>
+      <header><h1>最近转发</h1><button id="clear" class="quiet" type="button">清空</button></header>
+      <ol id="records"></ol>
+      <div id="empty">
+        <p class="desc">还没有转发记录</p>
+        <p class="meta">先添加微信账号。然后在手机上，用那个微信把视频号视频转发给「文件传输助手」，它会直接在聊天里回复链接。</p>
+      </div>
+    </main>
+
+    <dialog id="login">
+      <h2>扫码登录文件传输助手</h2>
+      <div class="qrcode"><img id="qrcode" alt="登录二维码" width="220" height="220" hidden /></div>
+      <p id="login-hint" role="status"></p>
+      <button id="login-cancel" class="button" type="button">取消</button>
+    </dialog>
+    <p id="toast" role="status"></p>
+
+    <template id="account">
+      <li><span class="initial"></span><span class="who"><strong></strong><small></small></span><button class="quiet relogin" type="button">登录</button><button class="quiet remove" type="button" aria-label="移除账号" title="移除账号">移除</button></li>
+    </template>
+    <template id="record">
+      <li>
+        <div class="cover"><img alt="" width="54" height="72" loading="lazy" /></div>
+        <div class="body">
+          <p class="desc"></p>
+          <p class="meta"><span class="author"></span><span class="from"></span><time></time></p>
+          <p class="error"></p>
+        </div>
+        <div class="actions">
+          <button class="button" data-kind="public" type="button" title="由第三方网站解析，点击时获取">公网直链</button>
+          <button class="button" data-kind="short" type="button">短链</button>
+        </div>
+      </li>
+    </template>
+    <script type="module" src="app.js"></script>
+  </body>
+</html>

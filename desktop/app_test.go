@@ -1,0 +1,153 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+// fakeTool stands in for wx_video_download: a script that stops on SIGINT.
+func fakeTool(t *testing.T, script string) (*Tool, *atomic.Int32) {
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "wx_video_download")
+	if err := os.WriteFile(bin, []byte("#!/bin/bash\n"+script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	restored := &atomic.Int32{}
+	tool := &Tool{bin: bin, dir: dir, restoreProxy: func() { restored.Add(1) }}
+	t.Cleanup(tool.Stop)
+	return tool, restored
+}
+
+const obedient = "trap 'exit 0' INT\nwhile true; do sleep 0.05; done\n"
+
+func TestStartAndStop(t *testing.T) {
+	tool, restored := fakeTool(t, obedient)
+	if err := errors.Join(tool.Start(), tool.Start()); err != nil {
+		t.Fatal(err)
+	}
+	if running, _ := tool.Status(); !running {
+		t.Fatal("tool is not running")
+	}
+	time.Sleep(200 * time.Millisecond) // let the script install its trap
+	tool.Stop()
+	if running, lastError := tool.Status(); running || lastError != "" {
+		t.Fatalf("after stop: running=%v error=%q", running, lastError)
+	}
+	if restored.Load() != 1 {
+		t.Fatalf("proxy restored %d times", restored.Load())
+	}
+}
+
+func TestCrashIsReportedAndProxyRestored(t *testing.T) {
+	tool, restored := fakeTool(t, "exit 1\n")
+	tool.Start()
+	for i := 0; i < 40; i++ {
+		if running, _ := tool.Status(); !running {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if running, lastError := tool.Status(); running || !strings.Contains(lastError, "意外退出") || restored.Load() != 1 {
+		t.Fatalf("running=%v error=%q restored=%d", running, lastError, restored.Load())
+	}
+	if err := tool.Start(); err != nil {
+		t.Fatal("cannot start again after a crash:", err)
+	}
+}
+
+func fakeAPI(reply string) *httptest.Server {
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/api/channels/status":
+			io.WriteString(w, `{"data":{"available":false}}`)
+		case r.URL.Path == "/api/reply":
+			io.WriteString(w, reply)
+		case strings.HasSuffix(r.URL.Path, "/login"):
+			io.WriteString(w, `{"id":"new"}`)
+		case r.URL.Path == "/api/reply/public_url":
+			w.WriteHeader(http.StatusBadGateway)
+			io.WriteString(w, `{"error":"第三方解析失败"}`)
+		default:
+			w.WriteHeader(http.StatusNoContent)
+		}
+	}))
+}
+
+func TestHandler(t *testing.T) {
+	tool, _ := fakeTool(t, obedient)
+	api := fakeAPI(`{"reply":"short","accounts":[],"records":null}`)
+	defer api.Close()
+	var copied string
+	app := httptest.NewServer(newHandler(tool, api.URL, System{
+		Copy:      func(text string) bool { copied = text; return true },
+		Autostart: func() bool { return true }, SetAutostart: func(bool) error { return errors.New("没有权限") },
+	}))
+	defer app.Close()
+	do := func(method, path, body string) (int, string) {
+		req, _ := http.NewRequest(method, app.URL+path, strings.NewReader(body))
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		raw, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(raw)
+	}
+	state := func() (s struct {
+		Running, Ready, Channels, Autostart bool
+		Reply                               map[string]any
+	}) {
+		_, body := do("GET", "/app/state", "")
+		json.Unmarshal([]byte(body), &s)
+		return
+	}
+
+	if s := state(); s.Running || s.Ready || s.Reply != nil {
+		t.Fatalf("stopped tool reported as %+v", s)
+	}
+	if code, body := do("PUT", "/app/running", "true"); code != http.StatusNoContent {
+		t.Fatal(code, body)
+	}
+	if s := state(); !s.Running || !s.Ready || s.Channels || !s.Autostart || s.Reply["reply"] != "short" {
+		t.Fatalf("running tool reported as %+v", s)
+	}
+	if do("POST", "/app/copy", `"https://weixin.qq.com/sph/Abc"`); copied != "https://weixin.qq.com/sph/Abc" {
+		t.Fatalf("copied %q", copied)
+	}
+	if code, body := do("PUT", "/app/autostart", "true"); code != http.StatusInternalServerError || !strings.Contains(body, "没有权限") {
+		t.Fatal(code, body)
+	}
+	if code, _ := do("DELETE", "/api/reply/records", ""); code != http.StatusNoContent {
+		t.Fatal("tool API is not reachable through the app:", code)
+	}
+	if _, body := do("GET", "/", ""); !strings.Contains(body, "最近转发") {
+		t.Fatal("interface is not served")
+	}
+}
+
+// UI_PREVIEW=127.0.0.1:3199 go test -run TestPreview 用假数据在浏览器里看界面。
+func TestPreview(t *testing.T) {
+	addr := os.Getenv("UI_PREVIEW")
+	if addr == "" {
+		t.Skip("only for looking at the interface")
+	}
+	raw, err := os.ReadFile(os.Getenv("UI_PREVIEW_DATA"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tool, _ := fakeTool(t, obedient)
+	tool.Start()
+	http.ListenAndServe(addr, newHandler(tool, fakeAPI(string(raw)).URL, System{
+		Copy: func(string) bool { return true }, OpenWeChat: func() error { return nil },
+		Autostart: func() bool { return false }, SetAutostart: func(bool) error { return nil },
+	}))
+}

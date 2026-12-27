@@ -1,5 +1,5 @@
 diff --git a/internal/api/client.go b/internal/api/client.go
-index 591386a..5b6c76f 100644
+index 591386a..b58eedf 100644
 --- a/internal/api/client.go
 +++ b/internal/api/client.go
 @@ -79,6 +79,7 @@ func NewAPIClient(
@@ -10,59 +10,331 @@ index 591386a..5b6c76f 100644
  		download_task_broadcaster:   download_task_broadcaster,
  		event_publisher:             event_publisher,
  		runtime_status_service:      runtime_status_service,
-@@ -101,6 +102,7 @@ func NewAPIClient(
+@@ -101,6 +102,9 @@ func NewAPIClient(
  	// api_client.file_helper.SetSphAutoDownloadCallback(api_client.auto_download_sph_video)
  
  	api_client.SetupRoutes()
-+	api_client.start_filehelper_reply()
++	reply := new_reply_service(cfg.WorkDir, &logger)
++	reply.routes(engine)
++	reply.start()
  	// api_client.http_handler = api_client.build_http_handler()
  	return api_client
  }
 diff --git a/internal/api/filehelper_reply.go b/internal/api/filehelper_reply.go
 new file mode 100644
-index 0000000..d08daa4
+index 0000000..41a63a8
 --- /dev/null
 +++ b/internal/api/filehelper_reply.go
-@@ -0,0 +1,116 @@
+@@ -0,0 +1,372 @@
 +package api
 +
 +import (
++	"bytes"
 +	"encoding/json"
 +	"errors"
 +	"fmt"
++	"net/http"
++	"os"
 +	"path/filepath"
++	"sort"
++	"strconv"
++	"strings"
++	"sync"
 +	"time"
 +
++	"github.com/gin-gonic/gin"
 +	"github.com/rs/zerolog"
-+	"github.com/spf13/viper"
 +
 +	"wx_channel/internal/adapter"
 +	"wx_channel/pkg/filehelper"
 +)
 +
-+// start_filehelper_reply keeps the file transfer helper online in the
-+// background and answers every forwarded Channels card with its share link.
-+func (c *APIClient) start_filehelper_reply() {
-+	c.file_helper.session_file = filepath.Join(c.cfg.WorkDir, "filehelper_session.json")
-+	client := c.file_helper.GetClient()
-+	c.file_helper.SetFinderAutoDownloadCallback(func(object_id, _ string) error {
-+		return reply_share_url(client, object_id, fetch_share_url, c.logger)
-+	})
-+	go c.file_helper.receive_forever(client, c.logger)
++const (
++	reply_max_records = 200
++	reply_login_limit = 10 * time.Minute
++	reply_parser_url  = "https://sph.allconning.com/api/fetch_video_profile"
++)
++
++// reply_service answers Channels cards forwarded to the file transfer helper
++// with their share link, for any number of WeChat accounts.
++type reply_service struct {
++	mu       sync.Mutex
++	dir      string
++	logger   *zerolog.Logger
++	accounts map[string]*reply_account
++	state    reply_state
++	fetch    func(object_id string) (string, error)
++	public   func(share_url string) (string, error)
 +}
 +
-+func reply_share_url(client interface{ SendText(string) error }, object_id string, fetch func(string) (string, error), logger *zerolog.Logger) error {
-+	text, err := fetch(object_id)
++type reply_account struct {
++	id     string
++	client *filehelper.Client
++	qrcode string
++	status string // online, waiting, scanned, offline
++	seen   map[string]bool
++}
++
++type reply_state struct {
++	Paused  bool           `json:"paused"`
++	Reply   string         `json:"reply"` // short or public
++	Records []reply_record `json:"records"`
++}
++
++type reply_record struct {
++	Time     int64  `json:"time"`
++	Account  string `json:"account"`
++	ObjectID string `json:"object_id"`
++	Nickname string `json:"nickname"`
++	Desc     string `json:"desc"`
++	Cover    string `json:"cover"`
++	Link     string `json:"link"`
++	Error    string `json:"error"`
++}
++
++func new_reply_service(dir string, logger *zerolog.Logger) *reply_service {
++	s := &reply_service{
++		dir: dir, logger: logger, accounts: map[string]*reply_account{},
++		state: reply_state{Reply: "short"}, fetch: fetch_share_url, public: fetch_public_url,
++	}
++	if raw, err := os.ReadFile(s.state_file()); err == nil {
++		if err := json.Unmarshal(raw, &s.state); err != nil {
++			logger.Warn().Err(err).Msg("reply state is unreadable, starting fresh")
++		}
++	}
++	return s
++}
++
++func (s *reply_service) state_file() string { return filepath.Join(s.dir, "reply.json") }
++func (s *reply_service) session_file(id string) string {
++	return filepath.Join(s.dir, "accounts", id+".json")
++}
++
++// start brings back every account that was logged in before.
++func (s *reply_service) start() {
++	if err := os.MkdirAll(filepath.Join(s.dir, "accounts"), 0o700); err != nil {
++		s.logger.Error().Err(err).Msg("cannot create account directory")
++		return
++	}
++	os.Rename(filepath.Join(s.dir, "filehelper_session.json"), s.session_file("1"))
++	files, _ := filepath.Glob(s.session_file("*"))
++	for _, file := range files {
++		s.add(strings.TrimSuffix(filepath.Base(file), ".json"))
++	}
++}
++
++func (s *reply_service) add(id string) *reply_account {
++	a := &reply_account{id: id, status: "offline", seen: map[string]bool{},
++		client: filehelper.NewClient(&filehelper.Config{SessionFile: s.session_file(id)}, s.logger)}
++	s.mu.Lock()
++	s.accounts[id] = a
++	s.mu.Unlock()
++	if a.client.IsLoggedIn() {
++		s.set_status(a, "online", "")
++		go s.receive(a)
++	}
++	return a
++}
++
++func (s *reply_service) set_status(a *reply_account, status, qrcode string) {
++	s.mu.Lock()
++	a.status, a.qrcode = status, qrcode
++	s.mu.Unlock()
++}
++
++func (s *reply_service) removed(a *reply_account) bool {
++	s.mu.Lock()
++	defer s.mu.Unlock()
++	return s.accounts[a.id] != a
++}
++
++// login shows QR codes until one is confirmed or the user gives up.
++func (s *reply_service) login(a *reply_account) {
++	deadline := time.Now().Add(reply_login_limit)
++	for time.Now().Before(deadline) && !s.removed(a) {
++		qrcode, err := a.client.GetQRCode()
++		if err != nil {
++			s.logger.Warn().Err(err).Msg("cannot get login QR code")
++			time.Sleep(3 * time.Second)
++			continue
++		}
++		s.set_status(a, "waiting", qrcode)
++		for time.Now().Before(deadline) && !s.removed(a) {
++			code, _, err := a.client.WaitForLogin()
++			if code == 200 && err == nil {
++				s.set_status(a, "online", "")
++				s.receive(a)
++				return
++			}
++			if code == 201 {
++				s.set_status(a, "scanned", qrcode)
++			} else if code != 408 {
++				a.client.ClearSession()
++				time.Sleep(time.Second)
++				break
++			}
++		}
++	}
++	s.set_status(a, "offline", "")
++}
++
++func (s *reply_service) receive(a *reply_account) {
++	for ; !s.removed(a); time.Sleep(time.Second) {
++		status, err := a.client.WaitSyncCheck()
++		if err != nil {
++			s.logger.Warn().Err(err).Msg("file helper sync check failed")
++			time.Sleep(5 * time.Second)
++			continue
++		}
++		if status == "logout" {
++			s.set_status(a, "offline", "")
++			a.client.ExpireSession()
++			return
++		}
++		if status != "hasMsg" {
++			continue
++		}
++		resp, err := a.client.SyncMessages()
++		if err != nil {
++			s.logger.Warn().Err(err).Msg("file helper sync failed")
++			continue
++		}
++		s.handle(a, resp.AddMsgList, a.client.SendText)
++	}
++}
++
++func (s *reply_service) handle(a *reply_account, messages []map[string]interface{}, send func(string) error) {
++	for _, msg := range messages {
++		id, _ := msg["MsgId"].(string)
++		content, _ := msg["Content"].(string)
++		if msg["MsgType"] != float64(49) || msg["ToUserName"] != "filehelper" || a.seen[id] {
++			continue
++		}
++		card, err := parse_finder_feed(content)
++		if err != nil || card == nil || card.ObjectID == "" {
++			continue
++		}
++		if len(a.seen) > 1000 {
++			a.seen = map[string]bool{}
++		}
++		a.seen[id] = true
++
++		s.mu.Lock()
++		paused, kind := s.state.Paused, s.state.Reply
++		s.mu.Unlock()
++		if paused {
++			continue
++		}
++		nickname, _ := a.client.Profile()
++		record := reply_record{Time: time.Now().UnixMilli(), Account: nickname, ObjectID: card.ObjectID,
++			Nickname: card.Nickname, Desc: card.Desc, Cover: card.ThumbURL}
++		record.Link, err = s.fetch(card.ObjectID)
++		text := record.Link
++		if err == nil && kind == "public" {
++			if public, err := s.public(record.Link); err == nil {
++				text = public
++			}
++		}
++		if err != nil {
++			record.Error = err.Error()
++			text = "转换失败：" + record.Error
++		}
++		if err := send(text); err != nil {
++			record.Error = "没能回复到聊天：" + err.Error()
++		}
++		s.update(func(state *reply_state) {
++			state.Records = append([]reply_record{record}, state.Records...)
++			if len(state.Records) > reply_max_records {
++				state.Records = state.Records[:reply_max_records]
++			}
++		})
++	}
++}
++
++func (s *reply_service) update(change func(*reply_state)) {
++	s.mu.Lock()
++	defer s.mu.Unlock()
++	change(&s.state)
++	raw, err := json.Marshal(s.state)
++	if err == nil {
++		err = os.WriteFile(s.state_file(), raw, 0o600)
++	}
 +	if err != nil {
-+		text = "转换失败：" + err.Error()
++		s.logger.Error().Err(err).Msg("cannot save reply state")
 +	}
-+	fmt.Println("[文件传输助手]", object_id, "→", text)
-+	if err := client.SendText(text); err != nil {
-+		fmt.Println("[文件传输助手] 回复失败：", err)
-+		logger.Error().Err(err).Str("object_id", object_id).Msg("filehelper reply failed")
-+		return err
-+	}
-+	return nil
++}
++
++func (s *reply_service) routes(r gin.IRouter) {
++	r.GET("/api/reply", func(c *gin.Context) {
++		s.mu.Lock()
++		defer s.mu.Unlock()
++		accounts := []gin.H{}
++		for _, a := range s.accounts {
++			nickname, avatar := a.client.Profile()
++			accounts = append(accounts, gin.H{"id": a.id, "nickname": nickname, "avatar": avatar, "status": a.status, "qrcode": a.qrcode})
++		}
++		sort.Slice(accounts, func(i, j int) bool { return accounts[i]["id"].(string) < accounts[j]["id"].(string) })
++		c.JSON(http.StatusOK, gin.H{"paused": s.state.Paused, "reply": s.state.Reply, "records": s.state.Records, "accounts": accounts})
++	})
++	// 新增账号，或让掉线的账号重新扫码
++	r.POST("/api/reply/accounts/:id/login", func(c *gin.Context) {
++		s.mu.Lock()
++		a := s.accounts[c.Param("id")]
++		busy := a != nil && a.status != "offline"
++		s.mu.Unlock()
++		if a == nil {
++			a = s.add(strconv.FormatInt(time.Now().UnixMilli(), 10))
++		}
++		if !busy {
++			s.set_status(a, "waiting", "")
++			go s.login(a)
++		}
++		c.JSON(http.StatusOK, gin.H{"id": a.id})
++	})
++	r.DELETE("/api/reply/accounts/:id", func(c *gin.Context) {
++		s.mu.Lock()
++		a := s.accounts[c.Param("id")]
++		delete(s.accounts, c.Param("id"))
++		s.mu.Unlock()
++		if a != nil {
++			go func() {
++				a.client.Logout()
++				a.client.ClearSession()
++			}()
++		}
++		c.Status(http.StatusNoContent)
++	})
++	r.PUT("/api/reply/settings", func(c *gin.Context) {
++		var body struct {
++			Paused *bool   `json:"paused"`
++			Reply  *string `json:"reply"`
++		}
++		if err := c.ShouldBindJSON(&body); err != nil || body.Reply != nil && *body.Reply != "short" && *body.Reply != "public" {
++			c.Status(http.StatusBadRequest)
++			return
++		}
++		s.update(func(state *reply_state) {
++			if body.Paused != nil {
++				state.Paused = *body.Paused
++			}
++			if body.Reply != nil {
++				state.Reply = *body.Reply
++			}
++		})
++		c.Status(http.StatusNoContent)
++	})
++	r.DELETE("/api/reply/records", func(c *gin.Context) {
++		s.update(func(state *reply_state) { state.Records = nil })
++		c.Status(http.StatusNoContent)
++	})
++	r.GET("/api/reply/public_url", func(c *gin.Context) {
++		url, err := s.public(c.Query("link"))
++		if err != nil {
++			c.JSON(http.StatusBadGateway, gin.H{"error": err.Error()})
++			return
++		}
++		c.JSON(http.StatusOK, gin.H{"url": url})
++	})
 +}
 +
 +func fetch_share_url(object_id string) (string, error) {
@@ -74,7 +346,10 @@ index 0000000..d08daa4
 +	}
 +	raw, err := channels.FetchChannelsFeedShareUrl(object_id)
 +	if err != nil {
-+		return "", fmt.Errorf("请在工具的微信里重新打开视频号页面（%w）", err)
++		if strings.Contains(err.Error(), "initialize the client socket") {
++			return "", errors.New("电脑微信里没有打开视频号页面")
++		}
++		return "", err
 +	}
 +	return parse_share_url(raw)
 +}
@@ -96,140 +371,123 @@ index 0000000..d08daa4
 +	return result.Data.FeedH5Url, nil
 +}
 +
-+func (h *FileHelperHandler) receive_forever(client *filehelper.Client, logger *zerolog.Logger) {
-+	for ; ; time.Sleep(time.Second) {
-+		if !client.IsLoggedIn() {
-+			continue
-+		}
-+		status, err := client.WaitSyncCheck()
-+		if err != nil {
-+			logger.Warn().Err(err).Msg("filehelper sync check failed")
-+			time.Sleep(5 * time.Second)
-+			continue
-+		}
-+		if status == "logout" {
-+			fmt.Println("[文件传输助手] 已掉线，请打开 /filehelper 页面重新扫码")
-+			client.ClearSession()
-+			continue
-+		}
-+		if status != "hasMsg" {
-+			continue
-+		}
-+		resp, err := client.SyncMessages()
-+		if err != nil {
-+			logger.Warn().Err(err).Msg("filehelper sync failed")
-+			continue
-+		}
-+		if viper.GetBool("filehelper.enabled") {
-+			h.process_finder_messages(resp.AddMsgList)
-+		}
++// fetch_public_url asks a third-party service for a direct video link.
++func fetch_public_url(share_url string) (string, error) {
++	if !strings.HasPrefix(share_url, "https://weixin.qq.com/sph/") {
++		return "", errors.New("不是视频号短链")
 +	}
-+}
-+
-+// is_new reports whether a message has not been handled yet. The web page and
-+// the background loop may both receive the same message.
-+func (h *FileHelperHandler) is_new(msg_id string) bool {
-+	h.mu.Lock()
-+	defer h.mu.Unlock()
-+	if h.seen[msg_id] {
-+		return false
++	body, _ := json.Marshal(map[string]string{"url": share_url})
++	resp, err := (&http.Client{Timeout: 25 * time.Second}).Post(reply_parser_url, "application/json", bytes.NewReader(body))
++	if err != nil {
++		return "", fmt.Errorf("第三方解析连不上：%w", err)
 +	}
-+	if h.seen == nil || len(h.seen) > 1000 {
-+		h.seen = map[string]bool{}
++	defer resp.Body.Close()
++	var result struct {
++		Error string `json:"error"`
++		Data  struct {
++			FeedInfo struct {
++				VideoUrl string `json:"videoUrl"`
++			} `json:"feedInfo"`
++		} `json:"data"`
 +	}
-+	h.seen[msg_id] = true
-+	return true
++	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
++		return "", fmt.Errorf("第三方解析返回异常：%w", err)
++	}
++	if result.Data.FeedInfo.VideoUrl == "" {
++		return "", fmt.Errorf("第三方解析失败：%s", result.Error)
++	}
++	return result.Data.FeedInfo.VideoUrl, nil
 +}
 diff --git a/internal/api/filehelper_reply_test.go b/internal/api/filehelper_reply_test.go
 new file mode 100644
-index 0000000..9b2ac3d
+index 0000000..f6af8ae
 --- /dev/null
 +++ b/internal/api/filehelper_reply_test.go
-@@ -0,0 +1,50 @@
+@@ -0,0 +1,82 @@
 +package api
 +
 +import (
 +	"errors"
++	"net/http"
++	"net/http/httptest"
++	"strings"
 +	"testing"
-+	"time"
 +
++	"github.com/gin-gonic/gin"
 +	"github.com/rs/zerolog"
 +)
 +
-+type fake_sender struct{ sent []string }
-+
-+func (f *fake_sender) SendText(text string) error { f.sent = append(f.sent, text); return nil }
-+
-+func TestReplyShareUrl(t *testing.T) {
++func new_test_reply(t *testing.T) (*reply_service, *reply_account) {
 +	logger := zerolog.Nop()
-+	sender := &fake_sender{}
-+	reply_share_url(sender, "1", func(string) (string, error) { return "https://weixin.qq.com/sph/Abc", nil }, &logger)
-+	reply_share_url(sender, "1", func(string) (string, error) { return "", errors.New("没连上") }, &logger)
-+	if len(sender.sent) != 2 || sender.sent[0] != "https://weixin.qq.com/sph/Abc" || sender.sent[1] != "转换失败：没连上" {
-+		t.Fatalf("unexpected replies: %v", sender.sent)
++	s := new_reply_service(t.TempDir(), &logger)
++	s.fetch = func(id string) (string, error) { return "https://weixin.qq.com/sph/S" + id, nil }
++	s.public = func(link string) (string, error) { return "https://finder.video.qq.com/" + link[len(link)-1:], nil }
++	return s, s.add("1")
++}
++
++func card(msg_id, to, object_id string) map[string]interface{} {
++	return map[string]interface{}{"MsgType": float64(49), "MsgId": msg_id, "ToUserName": to,
++		"Content": "&lt;msg&gt;&lt;finderFeed&gt;<br/>&lt;objectId&gt;" + object_id + "&lt;/objectId&gt;&lt;nickname&gt;作者&lt;/nickname&gt;&lt;desc&gt;标题&lt;/desc&gt;&lt;/finderFeed&gt;&lt;/msg&gt;"}
++}
++
++func TestReplyToForwardedCards(t *testing.T) {
++	s, a := new_test_reply(t)
++	var sent []string
++	send := func(text string) error { sent = append(sent, text); return nil }
++
++	s.handle(a, []map[string]interface{}{card("a", "filehelper", "1"), card("b", "@friend", "2")}, send)
++	s.handle(a, []map[string]interface{}{card("a", "filehelper", "1")}, send) // the same message again
++	s.update(func(state *reply_state) { state.Reply = "public" })
++	s.handle(a, []map[string]interface{}{card("c", "filehelper", "3")}, send)
++	s.fetch = func(string) (string, error) { return "", errors.New("没连上") }
++	s.handle(a, []map[string]interface{}{card("d", "filehelper", "4")}, send)
++	s.update(func(state *reply_state) { state.Paused = true })
++	s.handle(a, []map[string]interface{}{card("e", "filehelper", "5")}, send)
++
++	want := "https://weixin.qq.com/sph/S1|https://finder.video.qq.com/3|转换失败：没连上"
++	if got := strings.Join(sent, "|"); got != want {
++		t.Fatalf("got %s\nwant %s", got, want)
++	}
++	records := new_reply_service(s.dir, s.logger).state.Records // survives a restart
++	if len(records) != 3 || records[0].Error != "没连上" || records[2].Desc != "标题" || records[1].Link != "https://weixin.qq.com/sph/S3" {
++		t.Fatalf("unexpected records: %+v", records)
++	}
++}
++
++func TestReplySettingsAndAccounts(t *testing.T) {
++	gin.SetMode(gin.TestMode)
++	s, _ := new_test_reply(t)
++	r := gin.New()
++	s.routes(r)
++	call := func(method, path, body string) *httptest.ResponseRecorder {
++		w := httptest.NewRecorder()
++		r.ServeHTTP(w, httptest.NewRequest(method, path, strings.NewReader(body)))
++		return w
++	}
++	if w := call("PUT", "/api/reply/settings", `{"reply":"nope"}`); w.Code != http.StatusBadRequest {
++		t.Fatalf("bad setting accepted: %d", w.Code)
++	}
++	call("PUT", "/api/reply/settings", `{"paused":true}`)
++	body := call("GET", "/api/reply", "").Body.String()
++	if !strings.Contains(body, `"paused":true`) || !strings.Contains(body, `"reply":"short"`) || !strings.Contains(body, `"status":"offline"`) {
++		t.Fatalf("unexpected state: %s", body)
++	}
++	call("DELETE", "/api/reply/accounts/1", "")
++	if body := call("GET", "/api/reply", "").Body.String(); !strings.Contains(body, `"accounts":[]`) {
++		t.Fatalf("account not removed: %s", body)
 +	}
 +}
 +
 +func TestParseShareUrl(t *testing.T) {
-+	url, err := parse_share_url([]byte(`{"errCode":0,"errMsg":"ok","data":{"feedH5Url":"https://weixin.qq.com/sph/Abc"}}`))
-+	if err != nil || url != "https://weixin.qq.com/sph/Abc" {
-+		t.Fatalf("got %q, %v", url, err)
-+	}
 +	if _, err := parse_share_url([]byte(`{"errCode":1011,"errMsg":"timeout"}`)); err == nil || err.Error() != "timeout" {
 +		t.Fatalf("got %v", err)
 +	}
-+}
-+
-+func TestForwardedCardIsHandledOnce(t *testing.T) {
-+	handler := NewFileHelperHandler()
-+	ids := make(chan string, 4)
-+	handler.SetFinderAutoDownloadCallback(func(id, _ string) error { ids <- id; return nil })
-+	card := func(msg_id, to string) map[string]interface{} {
-+		return map[string]interface{}{"MsgType": float64(49), "MsgId": msg_id, "ToUserName": to,
-+			"Content": "&lt;msg&gt;&lt;finderFeed&gt;<br/>&lt;objectId&gt;14922772523523115026&lt;/objectId&gt;&lt;objectNonceId&gt;658_0&lt;/objectNonceId&gt;&lt;/finderFeed&gt;&lt;/msg&gt;"}
-+	}
-+	messages := []map[string]interface{}{card("a", "filehelper"), card("b", "@friend")}
-+	handler.process_finder_messages(messages)
-+	handler.process_finder_messages(messages)
-+	time.Sleep(50 * time.Millisecond)
-+	if len(ids) != 1 || <-ids != "14922772523523115026" {
-+		t.Fatalf("expected exactly one reply, got %d more", len(ids))
++	if _, err := fetch_public_url("https://example.com/x"); err == nil {
++		t.Fatal("arbitrary links must not be sent to the parser")
 +	}
 +}
-diff --git a/internal/api/handler_im.go b/internal/api/handler_im.go
-index 366ee2e..85535ef 100644
---- a/internal/api/handler_im.go
-+++ b/internal/api/handler_im.go
-@@ -27,6 +27,8 @@ type FileHelperHandler struct {
- 	mu                      sync.RWMutex
- 	on_finder_auto_download FinderAutoDownloadCallback
- 	on_sph_auto_download    SphAutoDownloadCallback
-+	session_file            string
-+	seen                    map[string]bool
- }
- 
- // NewFileHelperHandler creates a new FileHelperHandler.
-@@ -66,6 +68,7 @@ func (h *FileHelperHandler) GetClient() *filehelper.Client {
- 
- 	cfg := &filehelper.Config{
- 		CallbackURL: viper.GetString("filehelper.callbackUrl"),
-+		SessionFile: h.session_file,
- 	}
- 	logger := h.get_logger()
- 	h.client = filehelper.NewClient(cfg, logger)
-@@ -241,6 +244,10 @@ func (h *FileHelperHandler) process_finder_messages(messages []map[string]interf
- 		if !ok {
- 			continue
- 		}
-+		msg_id, _ := msg["MsgId"].(string)
-+		if msg["ToUserName"] != "filehelper" || !h.is_new(msg_id) {
-+			continue
-+		}
- 
- 		// Process app message (Channels / Finder)
- 		if int(msg_type) == 49 {
 diff --git a/pkg/filehelper/filehelper.go b/pkg/filehelper/filehelper.go
-index 0122e85..665875e 100644
+index 0122e85..7f7ab88 100644
 --- a/pkg/filehelper/filehelper.go
 +++ b/pkg/filehelper/filehelper.go
 @@ -20,6 +20,7 @@ import (
@@ -240,7 +498,16 @@ index 0122e85..665875e 100644
  }
  
  // Client is the file transfer helper client
-@@ -142,7 +143,7 @@ func NewClient(cfg *Config, logger *zerolog.Logger) *Client {
+@@ -40,6 +41,8 @@ type Client struct {
+ 	uin        string
+ 	passTicket string
+ 	userName   string
++	nickname   string
++	avatar     string
+ 	deviceID   string
+ 	entryHost  string
+ 	loginHost  string
+@@ -142,7 +145,7 @@ func NewClient(cfg *Config, logger *zerolog.Logger) *Client {
  	if err != nil {
  		jar = nil // If creation fails, don't use cookie jar
  	}
@@ -249,7 +516,7 @@ index 0122e85..665875e 100644
  		cfg:    cfg,
  		logger: logger,
  		httpClient: &http.Client{
-@@ -155,6 +156,8 @@ func NewClient(cfg *Config, logger *zerolog.Logger) *Client {
+@@ -155,6 +158,8 @@ func NewClient(cfg *Config, logger *zerolog.Logger) *Client {
  		msgCache:  make([]map[string]interface{}, 0),
  		stopChan:  make(chan struct{}),
  	}
@@ -258,7 +525,7 @@ index 0122e85..665875e 100644
  }
  
  // GetQRCode gets the login QR code
-@@ -461,6 +464,7 @@ func (c *Client) completeLogin(redirectURI string) error {
+@@ -461,6 +466,7 @@ func (c *Client) completeLogin(redirectURI string) error {
  	c.mu.Unlock()
  
  	c.logger.Info().Str("uin", c.uin).Msg("Login successful")
@@ -266,7 +533,16 @@ index 0122e85..665875e 100644
  	return nil
  }
  
-@@ -732,6 +736,7 @@ func (c *Client) webwxsync() (*SyncResponse, error) {
+@@ -522,6 +528,8 @@ func (c *Client) webwxinit() error {
+ 
+ 	c.mu.Lock()
+ 	c.userName = initResp.User.UserName
++	c.nickname = initResp.User.NickName
++	c.avatar = "https://" + c.entryHost + initResp.User.HeadImgUrl + "&mmweb_appid=wx_webfilehelper"
+ 	if initResp.User.Uin != 0 {
+ 		c.uin = strconv.Itoa(initResp.User.Uin)
+ 	}
+@@ -732,6 +740,7 @@ func (c *Client) webwxsync() (*SyncResponse, error) {
  		c.mu.Unlock()
  	}
  
@@ -276,10 +552,10 @@ index 0122e85..665875e 100644
  
 diff --git a/pkg/filehelper/session.go b/pkg/filehelper/session.go
 new file mode 100644
-index 0000000..7d25abe
+index 0000000..5e6aea8
 --- /dev/null
 +++ b/pkg/filehelper/session.go
-@@ -0,0 +1,59 @@
+@@ -0,0 +1,81 @@
 +package filehelper
 +
 +import (
@@ -297,6 +573,8 @@ index 0000000..7d25abe
 +	EntryHost  string                 `json:"entry_host"`
 +	Cookies    string                 `json:"cookies"`
 +	SyncKey    map[string]interface{} `json:"synckey"`
++	Nickname   string                 `json:"nickname"`
++	Avatar     string                 `json:"avatar"`
 +}
 +
 +func (c *Client) loadSession() {
@@ -305,7 +583,11 @@ index 0000000..7d25abe
 +		return
 +	}
 +	var s session
-+	if json.Unmarshal(raw, &s) != nil || s.Skey == "" {
++	if json.Unmarshal(raw, &s) != nil {
++		return
++	}
++	c.nickname, c.avatar = s.Nickname, s.Avatar
++	if s.Skey == "" {
 +		return
 +	}
 +	c.skey, c.sid, c.uin, c.passTicket, c.userName = s.Skey, s.Sid, s.Uin, s.PassTicket, s.UserName
@@ -319,7 +601,7 @@ index 0000000..7d25abe
 +		return
 +	}
 +	c.mu.RLock()
-+	raw, err := json.Marshal(session{c.skey, c.sid, c.uin, c.passTicket, c.userName, c.entryHost, c.cookiesRaw, c.synckey})
++	raw, err := json.Marshal(session{c.skey, c.sid, c.uin, c.passTicket, c.userName, c.entryHost, c.cookiesRaw, c.synckey, c.nickname, c.avatar})
 +	c.mu.RUnlock()
 +	if err == nil {
 +		err = os.WriteFile(c.cfg.SessionFile, raw, 0o600)
@@ -327,6 +609,22 @@ index 0000000..7d25abe
 +	if err != nil {
 +		c.logger.Error().Err(err).Msg("Failed to save session")
 +	}
++}
++
++// Profile returns the nickname and avatar of the last logged-in account.
++func (c *Client) Profile() (nickname, avatar string) {
++	c.mu.RLock()
++	defer c.mu.RUnlock()
++	return c.nickname, c.avatar
++}
++
++// ExpireSession marks the login as ended but keeps the account on disk, so it
++// is still listed and can be logged in again.
++func (c *Client) ExpireSession() {
++	c.mu.Lock()
++	c.loggedIn, c.uuid, c.skey = false, "", ""
++	c.mu.Unlock()
++	c.saveSession()
 +}
 +
 +// ClearSession forgets an expired login so that a new QR code can be requested.
