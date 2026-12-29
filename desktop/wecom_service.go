@@ -533,7 +533,7 @@ func (s *WeComService) resolveSphLink(ctx context.Context, eid string) (link, ti
 		return "", "", err
 	}
 	if profile.Object.ID == "" {
-		if msg == "" {
+		if msg == "" || msg == "ok" {
 			msg = "视频号没有返回作品 ID（电脑微信里需要打开视频号页面）"
 		}
 		return "", "", errors.New(msg)
@@ -547,8 +547,8 @@ func (s *WeComService) resolveSphLink(ctx context.Context, eid string) (link, ti
 		return "", title, err
 	}
 	if share.FeedH5Url == "" {
-		if msg == "" {
-			msg = "没有拿到短链"
+		if msg == "" || msg == "ok" {
+			msg = "微信没有给出这条视频的短链"
 		}
 		return "", title, errors.New(msg)
 	}
@@ -569,6 +569,9 @@ func (s *WeComService) channels(ctx context.Context, path string, into any) (msg
 	}
 	if err := json.Unmarshal(raw, &outer); err != nil {
 		return "", err
+	}
+	if strings.Contains(outer.Msg, "initialize") { // no page has connected
+		return "", errors.New("电脑微信里没有打开视频号页面")
 	}
 	if outer.Code != 0 {
 		return "", errors.New(outer.Msg)

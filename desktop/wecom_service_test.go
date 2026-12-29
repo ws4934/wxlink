@@ -154,6 +154,20 @@ func TestWeComPublicLink(t *testing.T) {
 	}
 }
 
+func TestWeComExplainsAMissingLink(t *testing.T) {
+	for reply, want := range map[string]string{
+		`{"code":400,"msg":"please initialize the client socket connection first"}`:               "电脑微信里没有打开视频号页面",
+		`{"code":0,"data":{"errCode":0,"errMsg":"ok","data":{"object":{"id":"1"},"urlList":[]}}}`: "微信没有给出这条视频的短链",
+	} {
+		tool := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, reply) }))
+		s := &WeComService{toolURL: tool.URL, http: tool.Client()}
+		if _, _, err := s.resolveSphLink(context.Background(), "export/abc"); err == nil || err.Error() != want {
+			t.Fatalf("got %v, want %s", err, want)
+		}
+		tool.Close()
+	}
+}
+
 func TestWeComSendsNothingAfterTurningOff(t *testing.T) {
 	bed := newWeComTestBed(t, true, "王敏")
 	ctx, cancel := context.WithCancel(context.Background())
